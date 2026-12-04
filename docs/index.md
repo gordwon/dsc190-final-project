@@ -60,12 +60,18 @@ consensus crop statistics while still processing them.
 | `--no-deskew` | Disable skew correction. |
 | `--padding INT` | Extra crop padding in full-res px. |
 | `--rotate {0,90,180,270}` | Explicit rotation before processing. |
+| `--rotate-page PAGE:DEG` | Per-page clockwise rotation; repeatable. A page whose text reads top-to-bottom was rotated 90° clockwise and needs `270`. |
 | `--exclude TEXT` | Exclude page index/range/glob from consensus stats. Repeatable. |
 | `--max-width/--max-height` | Resize limits; never upscale. |
 | `--format {png,jpg,jpeg,webp}` | Output image format. |
 | `--quality INT` | JPEG/WebP quality, default 92. |
 | `--cbz` / `--pdf` | Package outputs; both allowed. |
-| `--gamma FLOAT` | B/W gamma adjustment. |
+| `--paper-white INT` | Target paper white; default 255. |
+| `--contrast FLOAT` | B/W S-curve strength; default 1.15. |
+| `--saturation FLOAT` | Color chroma multiplier; default 1.15. |
+| `--whiten/--no-whiten` | Neutralize near-neutral paper tint; default on. |
+| `--edge-trim PCT` | Safety edge trim percent; default 0.5 flatbed, 1.5 phone. |
+| `--gamma FLOAT` | Gamma adjustment. |
 | `--threshold INT` | Optional B/W binarization; off by default to preserve screentones. |
 | `--profile {flatbed,phone}` | Preset detection defaults. |
 | `--workers INT` | Render workers; default `min(4,cpu_count)`. |

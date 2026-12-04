@@ -43,3 +43,9 @@ mangaprep mixed_volume/ -o mixed_out --mode auto --exclude cover*.png --exclude 
 `--mode auto` classifies pages after neutralizing paper tint and keeps B/W and
 color normalization profiles separate. Use `--exclude` for covers or inserts so
 they do not affect consensus crop.
+
+Key options: `--paper-white` (target paper white), `--contrast` (B/W S-curve),
+`--saturation` (color chroma multiplier), `--whiten/--no-whiten` (neutral
+paper snap), `--edge-trim` (safety trim percent), `--rotate-page PAGE:DEG`
+(per-page clockwise rotation; e.g. a page whose text reads top-to-bottom was
+rotated 90° clockwise and needs `270`).
