@@ -118,6 +118,41 @@ def test_volume_profile_makes_pages_similar() -> None:
     assert abs(float(np.median(n_dark)) - float(np.median(n_light))) < 15
 
 
+def test_color_preserves_red_and_neutralizes_paper() -> None:
+    img = np.full((300, 300, 3), 245, dtype=np.uint8)
+    # yellow-tinted white background
+    img[:] = (210, 240, 245)  # BGR
+    # red stripes
+    for x in range(0, 300, 60):
+        img[:, x:x+20] = (60, 30, 225)  # BGR ~ red
+    profile = compute_profile([PageStats(245, 10, (245,245,245), "color")])
+    out = normalize(img, "color", profile)
+    # white stripes
+    white = out[:, 30:50]
+    wr, wg, wb = [float(np.median(white[:,:,i])) for i in [2,1,0]]
+    assert wr >= 248 and wg >= 248 and wb >= 248
+    assert max(wr,wg,wb) - min(wr,wg,wb) <= 4
+    # red stripe chroma/hue
+    red_in = img[:, 0:20]
+    red_out = out[:, 0:20]
+    lin = cv2.cvtColor(red_in, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lout = cv2.cvtColor(red_out, cv2.COLOR_BGR2LAB).astype(np.float32)
+    cin = np.sqrt((lin[:,:,1]-128)**2 + (lin[:,:,2]-128)**2).mean()
+    cout = np.sqrt((lout[:,:,1]-128)**2 + (lout[:,:,2]-128)**2).mean()
+    assert cout >= cin * 0.95
+    hin = np.degrees(np.arctan2(lin[:,:,2].mean()-128, lin[:,:,1].mean()-128))
+    hout = np.degrees(np.arctan2(lout[:,:,2].mean()-128, lout[:,:,1].mean()-128))
+    dh = abs((hout-hin+180)%360-180)
+    assert dh <= 5
+    # no teal halo near boundary: check ring around boundary
+    ring = out[:, 18:23]
+    lring = cv2.cvtColor(ring, cv2.COLOR_BGR2LAB).astype(np.float32)
+    a_mean = float(np.mean(lring[:,:,1]))
+    b_mean = float(np.mean(lring[:,:,2]))
+    assert a_mean >= 120  # not strongly green
+    assert b_mean >= 120  # not strongly blue
+
+
 def test_normalize_output_shape_dtype() -> None:
     img = make_gradient_page()
     profile = compute_profile([PageStats(245, 10, (245, 245, 245), "bw")])

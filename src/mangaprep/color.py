@@ -293,31 +293,82 @@ def normalize_bw(
     return out
 
 
-def normalize_color(img: np.ndarray, profile: VolumeProfile) -> np.ndarray:
-    """Normalize color page: clamped gray-world WB + LAB L scaling."""
-    bgr = img[:, :, :3].copy() if img.shape[2] == 4 else img.copy()
-    flat = flatten_background(bgr, 0.7)
-    # Gray-world on bright paper-ish pixels.
-    gray = _to_gray(flat)
-    mask = gray >= np.percentile(gray, 60)
-    if np.any(mask):
-        means = flat[mask].reshape(-1, 3).mean(axis=0)
-        target = float(np.mean(means))
-        gains = np.clip(target / np.maximum(means, 1.0), 0.8, 1.25)
-        flat = np.clip(flat.astype(np.float32) * gains.reshape(1, 1, 3), 0, 255).astype(np.uint8)
+def normalize_color(
+    img: np.ndarray,
+    profile: VolumeProfile,
+    gamma: float = 1.0,
+    contrast: float = 1.15,
+    paper_white: int = 255,
+    saturation: float = 1.15,
+    whiten: bool = True,
+) -> np.ndarray:
+    """Normalize color page while preserving saturated ink.
 
-    lab = cv2.cvtColor(flat, cv2.COLOR_BGR2LAB).astype(np.float32)
+    Illumination is corrected from luminance only (same gain on all channels).
+    White balance uses only bright low-chroma paper-like pixels, with clamped
+    gains and no gray-world on red-dominant pages.
+    """
+    bgr = img[:, :, :3].copy() if img.shape[2] == 4 else img.copy()
+    # Luminance-only illumination flattening: apply same gain to all channels.
+    gray = _to_gray(bgr)
+    flat = flatten_background(gray, 1.0).astype(np.float32)
+    gain = flat / np.clip(gray.astype(np.float32), 1.0, 255.0)
+    gain = np.clip(gain, 0.9, 1.6)
+    gain = cv2.GaussianBlur(gain, (0, 0), sigmaX=25, sigmaY=25)
+    bgr_f = np.clip(bgr.astype(np.float32) * gain[..., None], 0, 255)
+
+    # White balance from paper-like pixels only.
+    lab = cv2.cvtColor(bgr_f.astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float32)
     l, a, b = cv2.split(lab)
-    src_white = float(np.percentile(l, 99.5))
-    src_black = float(np.percentile(l, 0.5))
-    dst_white = float(np.mean(profile.color_paper_rgb)) * (255.0 / 255.0)
-    dst_white = float(np.clip(dst_white, 200, 255))
+    chroma = np.sqrt((a - 128.0) ** 2 + (b - 128.0) ** 2)
+    bright_thr = np.percentile(l, 75)
+    paper_mask = (l >= bright_thr) & (chroma < 20.0)
+    if np.mean(paper_mask) < 0.03:
+        wb_gains = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+    else:
+        means = bgr_f[paper_mask].reshape(-1, 3).mean(axis=0)
+        target = float(np.mean(means))
+        wb_gains = np.clip(target / np.maximum(means, 1.0), 0.85, 1.2).astype(np.float32)
+    bgr_f = np.clip(bgr_f * wb_gains.reshape(1, 1, 3), 0, 255)
+
+    # Tone in LAB.
+    lab = cv2.cvtColor(bgr_f.astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float32)
+    l, a, b = cv2.split(lab)
+    chroma = np.sqrt((a - 128.0) ** 2 + (b - 128.0) ** 2)
+    src_white = float(np.percentile(l, 99.0))
+    dark_mask_l = l <= np.percentile(l, 5)
+    low_chroma_dark = dark_mask_l & (chroma < 30)
+    src_black = float(np.percentile(l[low_chroma_dark], 5)) if np.any(low_chroma_dark) else float(np.percentile(l, 0.3))
+    src_black = float(np.clip(src_black, 0, 40))
+    dst_white = float(paper_white) * 100.0 / 255.0
     if src_white <= src_black + 1:
         src_white = src_black + 1
-    l = (l - src_black) / (src_white - src_black) * (dst_white - src_black) + src_black
-    l = np.clip(l, 0, 255)
-    out = cv2.merge([l, a, b]).astype(np.uint8)
-    return cv2.cvtColor(out, cv2.COLOR_LAB2BGR)
+    l = (l - src_black) / (src_white - src_black) * (dst_white - 2.0) + 2.0
+    l = np.clip(l, 0, 100)
+    if gamma and abs(gamma - 1.0) > 1e-3:
+        l = np.power(l / 100.0, 1.0 / max(gamma, 1e-3)) * 100.0
+    # Mild S-curve on L only
+    x = l / 100.0
+    x = _apply_s_curve(x, contrast)
+    l = np.clip(x * 100.0, 0, 100)
+
+    # Neutral snap: only near-neutral pixels, after WB, to remove yellow tint.
+    if whiten:
+        snap = np.clip(1.0 - (chroma - 8.0) / (12.0 - 8.0), 0.0, 1.0)
+        a = 128.0 + (a - 128.0) * (1.0 - snap)
+        b = 128.0 + (b - 128.0) * (1.0 - snap)
+
+    # Saturation boost, but never reduce already-saturated pixels.
+    chroma2 = np.sqrt((a - 128.0) ** 2 + (b - 128.0) ** 2)
+    sat_scale = np.where(chroma2 > 2.0, float(saturation), 1.0)
+    a = 128.0 + (a - 128.0) * sat_scale
+    b = 128.0 + (b - 128.0) * sat_scale
+    # Clip chroma gently by scaling back into displayable range.
+    # OpenCV 8-bit LAB: L in [0,255] maps to [0,100], a/b in [0,255].
+    l8 = np.clip(l * 255.0 / 100.0, 0, 255)
+    lab_out = np.clip(np.stack([l8, a, b], axis=2), 0, 255).astype(np.uint8)
+    out = cv2.cvtColor(lab_out, cv2.COLOR_LAB2BGR)
+    return out
 
 
 def normalize(
