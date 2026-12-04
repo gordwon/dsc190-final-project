@@ -1,0 +1,109 @@
+# mangaprep
+
+mangaprep cleans raw manga scans. Raw scans often have scanner beds, skew,
+uneven paper tone, and inconsistent page sizes; mangaprep automates cleanup and
+repackages the result as a folder, `.cbz`, or `.pdf`.
+
+Repository: <https://github.com/gordwon/dsc190-final-project>
+
+## Install
+
+```bash
+uv add "git+https://github.com/<user>/dsc190-final-project.git"
+uvx --from git+https://github.com/<user>/dsc190-final-project.git mangaprep --help
+```
+
+Optional PDF input support:
+
+```bash
+uv add "mangaprep[pdf]"
+```
+
+## Usage
+
+Clean a raw B&W volume into a .cbz:
+
+```bash
+mangaprep raw_volume/ -o clean.cbz --cbz --mode bw --split-spreads
+```
+
+Tune on a 5-page sample first with dry-run and debug-vis:
+
+```bash
+mkdir -p sample_pages
+cp raw_volume/page_0001.png raw_volume/page_0002.png raw_volume/page_0003.png raw_volume/page_0004.png raw_volume/page_0005.png sample_pages/
+mangaprep sample_pages/ --dry-run
+mangaprep sample_pages/ -o sample_out --debug-vis
+# Inspect sample_out/debug/, then rerun with --padding, --gamma, or --exclude.
+```
+
+Mixed volume with B&W chapters and color pages:
+
+```bash
+mangaprep mixed_volume/ -o mixed_out --mode auto --exclude cover*.png --exclude 1
+```
+
+`--mode auto` classifies pages after paper-tint neutralization and keeps B/W
+and color volume profiles separate. `--exclude` removes covers/inserts from
+consensus crop statistics while still processing them.
+
+## Options
+
+| Option | Description |
+|---|---|
+| `INPUT` / `--input,-i` | Folder, image, `.cbz/.zip`, or `.pdf` (PDF needs optional PyMuPDF). |
+| `--output,-o` | Output folder/file. Required unless `--dry-run`. |
+| `--mode {auto,bw,color}` | Normalization mode; default `auto`. |
+| `--split-spreads/--no-split-spreads` | Split landscape spreads; default off. |
+| `--reading-order {rtl,ltr}` | Spread order; manga default `rtl`. |
+| `--no-crop` | Disable content crop. |
+| `--no-deskew` | Disable skew correction. |
+| `--padding INT` | Extra crop padding in full-res px. |
+| `--rotate {0,90,180,270}` | Explicit rotation before processing. |
+| `--exclude TEXT` | Exclude page index/range/glob from consensus stats. Repeatable. |
+| `--max-width/--max-height` | Resize limits; never upscale. |
+| `--format {png,jpg,jpeg,webp}` | Output image format. |
+| `--quality INT` | JPEG/WebP quality, default 92. |
+| `--cbz` / `--pdf` | Package outputs; both allowed. |
+| `--gamma FLOAT` | B/W gamma adjustment. |
+| `--threshold INT` | Optional B/W binarization; off by default to preserve screentones. |
+| `--profile {flatbed,phone}` | Preset detection defaults. |
+| `--workers INT` | Render workers; default `min(4,cpu_count)`. |
+| `--dry-run` | Print plan/profile; write nothing. |
+| `--debug-vis` | Write before/after overlays and crop/gutter diagnostics. |
+
+## How It Works
+
+mangaprep uses a two-pass design. Pass 1 downscales each page (longest side
+~1400px), estimates skew, content box, spread/gutter, page mode, and tone stats,
+then aggregates a volume plan with robust medians. Pass 2 applies the plan at
+full resolution in deterministic order, optionally using a process pool with one
+image per worker.
+
+- **Deskew**: Canny edges + probabilistic Hough lines, median angle of long
+  near-axis lines, small-angle only.
+- **Consensus crop**: per-page content boxes converted to normalized margins;
+  median/trimmed stats with outlier clamping prevent bleed/shadow pages from
+  shrinking the volume.
+- **Background flattening**: large morphological close + blur estimates paper
+  illumination; divide-remap preserves local detail.
+- **Screentone preservation**: no harsh binarization by default; optional
+  `--threshold` is explicit.
+
+## Before / After (synthetic demo)
+
+| Before | After |
+|---|---|
+| ![Before](img/demo_before.png) | ![After](img/demo_after.png) |
+
+## Limitations
+
+- No perspective/page-curl correction.
+- Heuristic detection can need `--dry-run`/`--debug-vis` tuning.
+- Not intended for already 1-bit scans or destructive binarization workflows.
+- Process only scans you own and never commit commercial scans.
+
+## GitHub Pages
+
+This docs site is served from `docs/`. Enable **Settings → Pages → Deploy from a
+branch → main → /docs**.

@@ -6,4 +6,40 @@ folder, .cbz, or .pdf.
 
 ## Usage
 
-Coming soon.
+Install from GitHub:
+
+```bash
+uv add "git+https://github.com/<user>/dsc190-final-project.git"
+```
+
+Run without adding to a project:
+
+```bash
+uvx --from git+https://github.com/<user>/dsc190-final-project.git mangaprep --help
+```
+
+Clean a raw B&W volume into a .cbz:
+
+```bash
+mangaprep raw_volume/ -o clean.cbz --cbz --mode bw --split-spreads
+```
+
+Tune on a 5-page sample first with dry-run and debug-vis:
+
+```bash
+mkdir -p sample_pages
+cp raw_volume/page_0001.png raw_volume/page_0002.png raw_volume/page_0003.png raw_volume/page_0004.png raw_volume/page_0005.png sample_pages/
+mangaprep sample_pages/ --dry-run
+mangaprep sample_pages/ -o sample_out --debug-vis
+# inspect sample_out/debug/, then adjust --padding, --gamma, --exclude as needed
+```
+
+Mixed volume with B&W chapters and color pages:
+
+```bash
+mangaprep mixed_volume/ -o mixed_out --mode auto --exclude cover*.png --exclude 1
+```
+
+`--mode auto` classifies pages after neutralizing paper tint and keeps B/W and
+color normalization profiles separate. Use `--exclude` for covers or inserts so
+they do not affect consensus crop.
