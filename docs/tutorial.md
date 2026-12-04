@@ -34,6 +34,13 @@ keep their color.
 |---|---|
 | ![Back cover before](img/back_before.jpg) | ![Back cover after](img/back_after.jpg) |
 
+**Sideways page.** The full jacket was scanned sideways. `--rotate-page 3:270`
+turns it upright, and it is cleaned like any other color page.
+
+| Before | After |
+|---|---|
+| ![Jacket scanned sideways](img/jacket_before.jpg) | ![Jacket after rotation and cleanup](img/jacket_after.jpg) |
+
 **Two-page spread.** A spread is split at the gutter in right-to-left reading
 order.
 

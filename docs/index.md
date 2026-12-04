@@ -123,13 +123,39 @@ image per worker.
 
 ## Before / After
 
-Real phone scans of an aged volume. See the [tutorial](tutorial.md) for more
-examples.
+Real phone scans of an aged volume. The [tutorial](tutorial.md) explains each
+step.
+
+**B&W pages:** the yellowed paper becomes white, ink becomes deep black, and
+screentones are kept.
 
 | Before | After |
 |---|---|
 | ![B&W page before](img/bw_before.jpg) | ![B&W page after](img/bw_after.jpg) |
+| ![Page with dark hair before](img/bw2_before.jpg) | ![Page with dark hair after](img/bw2_after.jpg) |
+
+**Color pages:** the paper tint is removed and the ink keeps its color.
+
+| Before | After |
+|---|---|
 | ![Cover before](img/cover_before.jpg) | ![Cover after](img/cover_after.jpg) |
+| ![Back cover before](img/back_before.jpg) | ![Back cover after](img/back_after.jpg) |
+
+**Sideways page:** the jacket was scanned sideways and fixed with
+`--rotate-page 3:270`.
+
+| Before | After |
+|---|---|
+| ![Jacket scanned sideways](img/jacket_before.jpg) | ![Jacket after rotation and cleanup](img/jacket_after.jpg) |
+
+**Two-page spread:** split at the gutter in right-to-left order with
+`--split-spreads`.
+
+![Spread before](img/spread_before.jpg)
+
+| First page (right half) | Second page (left half) |
+|---|---|
+| ![Spread right half](img/spread_after_1.jpg) | ![Spread left half](img/spread_after_2.jpg) |
 
 ## Limitations
 

@@ -10,9 +10,40 @@ default). Phone scans work with `--profile phone`. See
 [tutorial](docs/tutorial.md) for a step-by-step walkthrough with real
 before/after examples.
 
+## Examples
+
+Real phone scans of an aged volume, processed with mangaprep.
+
+**B&W pages:** the yellowed paper becomes white, ink becomes deep black, and
+screentones are kept.
+
 | Before | After |
 |---|---|
 | ![B&W page before](docs/img/bw_before.jpg) | ![B&W page after](docs/img/bw_after.jpg) |
+| ![Page with dark hair before](docs/img/bw2_before.jpg) | ![Page with dark hair after](docs/img/bw2_after.jpg) |
+
+**Color pages:** the paper tint is removed and the ink keeps its color.
+
+| Before | After |
+|---|---|
+| ![Cover before](docs/img/cover_before.jpg) | ![Cover after](docs/img/cover_after.jpg) |
+| ![Back cover before](docs/img/back_before.jpg) | ![Back cover after](docs/img/back_after.jpg) |
+
+**Sideways page:** the jacket was scanned sideways and fixed with
+`--rotate-page 3:270`.
+
+| Before | After |
+|---|---|
+| ![Jacket scanned sideways](docs/img/jacket_before.jpg) | ![Jacket after rotation and cleanup](docs/img/jacket_after.jpg) |
+
+**Two-page spread:** split at the gutter in right-to-left order with
+`--split-spreads`.
+
+![Spread before](docs/img/spread_before.jpg)
+
+| First page (right half) | Second page (left half) |
+|---|---|
+| ![Spread right half](docs/img/spread_after_1.jpg) | ![Spread left half](docs/img/spread_after_2.jpg) |
 
 ## Usage
 
