@@ -1,0 +1,219 @@
+"""Geometric analysis and transforms.
+
+Detection runs on downscaled copies for speed, then boxes/angles are mapped
+back to full-resolution images. Crop uses robust statistics so one outlier
+page does not distort the whole volume.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+
+@dataclass(frozen=True)
+class Box:
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+
+    @property
+    def width(self) -> int:
+        return max(0, self.x1 - self.x0)
+
+    @property
+    def height(self) -> int:
+        return max(0, self.y1 - self.y0)
+
+    def clamp(self, w: int, h: int) -> "Box":
+        x0 = min(max(0, self.x0), w)
+        y0 = min(max(0, self.y0), h)
+        x1 = min(max(x0, self.x1), w)
+        y1 = min(max(y0, self.y1), h)
+        return Box(x0, y0, x1, y1)
+
+    def pad(self, px: int, w: int, h: int) -> "Box":
+        return Box(self.x0 - px, self.y0 - px, self.x1 + px, self.y1 + px).clamp(w, h)
+
+    def scale(self, f: float) -> "Box":
+        return Box(
+            int(round(self.x0 * f)),
+            int(round(self.y0 * f)),
+            int(round(self.x1 * f)),
+            int(round(self.y1 * f)),
+        )
+
+
+def downscale(img: np.ndarray, max_side: int = 1400) -> tuple[np.ndarray, float]:
+    """Downscale so longest side is max_side; returns (image, scale_factor)."""
+    h, w = img.shape[:2]
+    long_side = max(h, w)
+    if long_side <= max_side:
+        return img.copy(), 1.0
+    scale = max_side / float(long_side)
+    new_w = max(1, int(round(w * scale)))
+    new_h = max(1, int(round(h * scale)))
+    return cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA), scale
+
+
+def _to_gray(img: np.ndarray) -> np.ndarray:
+    if img.ndim == 2:
+        return img
+    if img.shape[2] == 4:
+        img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+    return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+
+def content_box(gray_small: np.ndarray) -> Box:
+    """Detect likely page/content bounds on a downscaled grayscale image.
+
+    Uses border sampling and dual foreground cues (Otsu + deviation from paper)
+    to handle white pages, dark scanner beds, and mild shadows.
+    """
+    h, w = gray_small.shape[:2]
+    if h == 0 or w == 0:
+        return Box(0, 0, 0, 0)
+    full = Box(0, 0, w, h)
+    strip = max(2, int(round(min(h, w) * 0.02)))
+    border = np.concatenate(
+        [
+            gray_small[:strip, :].ravel(),
+            gray_small[-strip:, :].ravel(),
+            gray_small[:, :strip].ravel(),
+            gray_small[:, -strip:].ravel(),
+        ]
+    )
+    border_med = float(np.median(border))
+    paper_est = float(
+        np.median(
+            gray_small[
+                int(h * 0.2) : int(h * 0.8), int(w * 0.2) : int(w * 0.8)
+            ]
+        )
+    )
+
+    blur = cv2.GaussianBlur(gray_small, (5, 5), 0)
+    _, otsu = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    # Otsu gives white foreground on dark background in some cases; normalize so
+    # "content-like" pixels are white.
+    if np.mean(otsu) > 127:
+        otsu = cv2.bitwise_not(otsu)
+
+    # Deviation from paper catches dark content on light paper; invert for dark bed.
+    paper_u8 = np.uint8(np.clip(paper_est, 0, 255))
+    dev = cv2.absdiff(gray_small, np.full_like(gray_small, paper_u8))
+    dev_thr = max(12, int(np.percentile(dev, 75) * 0.7))
+    _, dev_mask = cv2.threshold(dev, dev_thr, 255, cv2.THRESH_BINARY)
+
+    if border_med < 100 and paper_est > 140:
+        # Dark scanner bed around light page: non-bed is candidate page/content.
+        _, bed_mask = cv2.threshold(gray_small, min(180, border_med + 50), 255, cv2.THRESH_BINARY)
+        mask = bed_mask
+    else:
+        mask = cv2.bitwise_or(otsu, dev_mask)
+
+    k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))
+    k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_close)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k_open)
+
+    n, labels, stats, _ = cv2.connectedComponentsWithStats((mask > 0).astype(np.uint8), 8)
+    keep = np.zeros_like(mask)
+    for i in range(1, n):
+        x, y, cw, ch, area = stats[i]
+        if area < h * w * 0.001:
+            continue
+        touches = x == 0 or y == 0 or x + cw >= w or y + ch >= h
+        thin = cw < w * 0.03 or ch < h * 0.03
+        if touches and thin:
+            continue
+        keep[labels == i] = 255
+
+    ys, xs = np.where(keep > 0)
+    if len(xs) == 0 or len(ys) == 0:
+        return full
+    box = Box(int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1).clamp(w, h)
+    if box.width * box.height < 0.05 * w * h:
+        return full
+    # If we only found a small content island, include nearby content by
+    # expanding to all foreground bbox; crop should be conservative.
+    all_ys, all_xs = np.where(mask > 0)
+    if len(all_xs):
+        broad = Box(int(all_xs.min()), int(all_ys.min()), int(all_xs.max()) + 1, int(all_ys.max()) + 1)
+        # Prefer broad when it looks like a page on dark bed; otherwise keep tight.
+        if border_med < 100 and paper_est > 140:
+            box = broad
+    return box.clamp(w, h)
+
+
+def _box_to_margins(box: Box, w: int, h: int) -> tuple[float, float, float, float]:
+    return (
+        box.x0 / max(1, w),
+        box.y0 / max(1, h),
+        (w - box.x1) / max(1, w),
+        (h - box.y1) / max(1, h),
+    )
+
+
+def _margins_to_box(m: tuple[float, float, float, float], w: int, h: int) -> Box:
+    l, t, r, b = m
+    return Box(
+        int(round(l * w)),
+        int(round(t * h)),
+        int(round(w - r * w)),
+        int(round(h - b * h)),
+    ).clamp(w, h)
+
+
+def consensus_box(
+    boxes: list[Box],
+    sizes: list[tuple[int, int]],
+    *,
+    min_pages: int = 3,
+    trim: float = 0.1,
+    outlier_tol: float = 0.08,
+) -> list[Box]:
+    """Compute robust per-page crop boxes from per-page detections.
+
+    Margins are normalized so slightly different page sizes compare fairly.
+    Median/trimmed median resists bleed/shadow outliers; per-page boxes are
+    clamped to consensus ± tolerance so one page cannot distort the volume.
+    """
+    if len(boxes) != len(sizes):
+        raise ValueError("boxes and sizes must have same length")
+    if not boxes:
+        return []
+    if len(boxes) < min_pages:
+        return [b.clamp(w, h) for b, (w, h) in zip(boxes, sizes)]
+
+    margins = np.array([_box_to_margins(b, w, h) for b, (w, h) in zip(boxes, sizes)], dtype=float)
+    # Trimmed median for robustness.
+    if trim > 0 and len(margins) >= 5:
+        lo = int(np.floor(len(margins) * trim))
+        hi = int(np.ceil(len(margins) * (1 - trim)))
+        hi = max(hi, lo + 1)
+        sorted_m = np.sort(margins, axis=0)
+        consensus = np.median(sorted_m[lo:hi], axis=0)
+    else:
+        consensus = np.median(margins, axis=0)
+
+    result: list[Box] = []
+    for m, (w, h) in zip(margins, sizes):
+        # Clamp to consensus ± tolerance so outlier bleed/shadow pages cannot
+        # distort the volume frame. This may crop into true full-bleed art at
+        # the extreme edge, which is the safer default for batch cleanup.
+        clamped = np.clip(m, consensus - outlier_tol, consensus + outlier_tol)
+        result.append(_margins_to_box(tuple(float(x) for x in clamped), w, h))
+    return result
+
+
+def rotate_90(img: np.ndarray, k: int) -> np.ndarray:
+    """Rotate image by k*90 degrees clockwise for k in {0,1,2,3} mapping."""
+    k = k % 4
+    if k == 0:
+        return img.copy()
+    # User-facing degrees are 0/90/180/270 clockwise; numpy rot90 is CCW.
+    return np.rot90(img, k=-k).copy()
