@@ -74,6 +74,7 @@ class PageAnalysis:
     aspect: float
     gutter_score: float
     trim: tuple[int, int, int, int] = (0, 0, 0, 0)
+    trim_detected: bool = False
     paper_rgb_before: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
@@ -236,6 +237,7 @@ def _analyze_one(args: tuple[int, str, dict[str, Any]]) -> dict[str, Any]:
         "gutter_score": gscore,
         "stats": dataclasses.asdict(stats),
         "trim": trim_full,
+        "trim_detected": trim.detected,
         "paper_rgb_before": stats.paper_rgb,
     }
 
@@ -258,6 +260,7 @@ def analyze(pages: list[Path], cfg: Config) -> Plan:
             mode=r["mode"], skew=r["skew"], content=content, is_spread=r["is_spread"],
             gutter_x=r["gutter_x"], aspect=r["aspect"], gutter_score=r["gutter_score"],
             trim=tuple(r.get("trim", (0,0,0,0))),
+            trim_detected=bool(r.get("trim_detected", False)),
             paper_rgb_before=tuple(r.get("paper_rgb_before", (0.0,0.0,0.0))),
         ))
         s = r["stats"]
@@ -298,13 +301,11 @@ def analyze(pages: list[Path], cfg: Config) -> Plan:
         if included[i] or not cfg.crop:
             continue
         consensus[i] = a.content
-    # Phone profile: prefer per-page detected trims when strong.
-    if cfg.profile_preset == "phone":
+    # Phone profile: a page with a detected strip/corner keeps its own box,
+    # since phone framing varies per shot; consensus is the fallback.
+    if cfg.profile_preset == "phone" and cfg.crop:
         for i, a in enumerate(analyses):
-            if not cfg.crop:
-                continue
-            t = a.trim
-            if max(t) > max(2, int(min(a.width, a.height) * 0.01)):
+            if a.trim_detected:
                 consensus[i] = a.content
     return Plan(pages=analyses, profile=profile, consensus=consensus)
 

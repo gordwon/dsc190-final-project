@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import numpy as np
-
 import cv2
+import pytest
 import numpy as np
 
 from mangaprep.geometry import Box, consensus_box, content_box, downscale, rotate_90, trim_borders, rotate_keep_size
@@ -92,7 +91,23 @@ def test_trim_borders_removes_strips_and_corner() -> None:
     t = trim_borders(img, skew_angle=0.0, profile_preset="flatbed")
     assert t.left >= 9
     assert t.right >= 6
-    assert t.top >= 0
+    assert t.detected
+    kept = img[t.top:400 - t.bottom, t.left:300 - t.right]
+    assert kept.min() > 100  # dark corner gone
+    lab = cv2.cvtColor(kept, cv2.COLOR_BGR2LAB).astype(np.float32)
+    assert np.abs(lab[..., 1:] - 128).max() < 6  # no lavender/tan left
+
+
+def test_trim_borders_ignores_content_near_edges() -> None:
+    # Like a cover with a column of lettering near the left edge, a title
+    # near the top, and a panel border near the bottom: none is a strip.
+    img = np.full((600, 400, 3), 235, dtype=np.uint8)
+    cv2.rectangle(img, (6, 40), (60, 330), (60, 30, 225), -1)  # red lettering
+    cv2.putText(img, "TITLE", (250, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (20, 20, 20), 2)
+    cv2.rectangle(img, (20, 400), (380, 575), (20, 20, 20), 3)  # panel border
+    t = trim_borders(img, skew_angle=0.0, profile_preset="phone")
+    assert not t.detected
+    assert (t.left, t.top, t.right, t.bottom) == (6, 9, 6, 9)  # 1.5% safety only
 
 
 def test_trim_borders_full_bleed_minimal() -> None:
@@ -112,3 +127,48 @@ def test_trim_borders_handles_deskew_wedge() -> None:
     t = trim_borders(rotated, skew_angle=1.5, profile_preset="flatbed")
     cropped = rotated[t.top:400-t.bottom, t.left:300-t.right]
     assert np.min(cropped) > 100
+
+
+def make_flatbed_scan(lid: tuple[int, int, int], angle: float = 0.0, seed: int = 0) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+    """Aged manga page on a scanner lid/bed with uneven margins and noise.
+
+    Returns the scan (BGR) and the lid margins (l, t, r, b) in pixels.
+    """
+    rng = np.random.default_rng(seed)
+    H, W = 1400, 1000
+    ml, mt, mr, mb = 30, 25, 55, 45
+    scan = np.full((H, W, 3), lid, dtype=np.float32)
+    ph, pw = H - mt - mb, W - ml - mr
+    page = np.full((ph, pw, 3), (196, 214, 226), dtype=np.float32)  # aged paper
+    # Edge yellowing and a soft shadow along the bound (left) side.
+    xx = np.arange(pw, dtype=np.float32)
+    page *= (1.0 - 0.10 * np.exp(-xx / 25.0))[None, :, None]
+    # Panels: borders 40px inside the page edge, gray tone and black fill.
+    cv2.rectangle(page, (40, 40), (pw - 40, ph // 2), (25, 25, 25), 4)
+    cv2.rectangle(page, (40, ph // 2 + 30), (pw - 40, ph - 40), (25, 25, 25), 4)
+    page[80:300, 80:400] *= 0.55
+    page[ph // 2 + 80:ph - 120, 300:600] = 20
+    scan[mt:mt + ph, ml:ml + pw] = page
+    scan += rng.normal(0, 3.0, scan.shape)
+    scan = np.clip(scan, 0, 255).astype(np.uint8)
+    scan = cv2.GaussianBlur(scan, (3, 3), 0)
+    if angle:
+        scan = rotate_keep_size(scan, angle, border_value=tuple(int(v) for v in lid))
+    return scan, (ml, mt, mr, mb)
+
+
+@pytest.mark.parametrize("lid", [(248, 248, 248), (190, 190, 190), (18, 18, 18)], ids=["white-lid", "gray-lid", "black-bed"])
+@pytest.mark.parametrize("angle", [0.0, 0.6])
+def test_trim_borders_flatbed_lid(lid: tuple[int, int, int], angle: float) -> None:
+    scan, margins = make_flatbed_scan(lid, angle)
+    t = trim_borders(scan, skew_angle=angle, profile_preset="flatbed")
+    got = (t.left, t.top, t.right, t.bottom)
+    assert t.detected
+    for g, m, dim in zip(got, margins, (1000, 1400, 1000, 1400)):
+        assert g >= m, (got, margins)  # lid removed
+        assert g <= m + 40 + 0.01 * dim, (got, margins)  # page content kept (panels start 40px in)
+    kept = scan[t.top:1400 - t.bottom, t.left:1000 - t.right].astype(np.float32)
+    ring = np.concatenate([kept[:3].reshape(-1, 3), kept[-3:].reshape(-1, 3),
+                           kept[:, :3].reshape(-1, 3), kept[:, -3:].reshape(-1, 3)])
+    lid_like = np.linalg.norm(ring - np.array(lid, np.float32), axis=1) < 12
+    assert lid_like.mean() < 0.01  # no lid strip along any kept edge

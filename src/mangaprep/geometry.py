@@ -271,6 +271,9 @@ def rotate_keep_size(img: np.ndarray, angle: float, border_value: int | tuple[in
     if abs(angle) < 1e-3:
         return img.copy()
     h, w = img.shape[:2]
+    if isinstance(border_value, (int, float)) and img.ndim == 3:
+        # A bare scalar would fill only the first channel (blue wedges).
+        border_value = (border_value,) * img.shape[2]
     center = (w / 2.0, h / 2.0)
     m = cv2.getRotationMatrix2D(center, angle, 1.0)
     return cv2.warpAffine(
@@ -386,14 +389,135 @@ class Trim:
     top: int = 0
     right: int = 0
     bottom: int = 0
+    detected: bool = False  # True when a real strip/corner step was found
 
 
-def _delta_e_lab(lab1: np.ndarray, lab2: np.ndarray) -> float:
-    # Approximate deltaE in OpenCV LAB units scaled to perceptual-ish range.
-    d = lab1.astype(np.float32) - lab2.astype(np.float32)
-    # OpenCV LAB: L*255/100, a,b 0-255 centered at 128
-    d[..., 0] *= 100.0 / 255.0
-    return float(np.sqrt(np.mean(np.sum(d * d, axis=-1))))
+def _edge_step(
+    lab: np.ndarray,
+    max_depth: int,
+    *,
+    band: int = 7,
+    segments: int = 8,
+    threshold: float = 7.0,
+    min_frac: float = 0.75,
+    uniform_tol: float = 10.0,
+    skip: int = 0,
+    paper: np.ndarray | None = None,
+) -> int:
+    """Find a background-to-page step (lid, bed, table) scanning from row 0.
+
+    `lab` is oriented so the edge is row 0. Rows are split into `segments`
+    and reduced to per-segment median colors. A step counts only if the
+    outermost band is roughly uniform along the edge, differs from the page
+    `paper` color (so a page's own margin is never trimmed), and at least
+    `min_frac` of the segments find a persistent change at about the same
+    depth (a straight edge). Content near the border (lettering, panel lines,
+    washes, diagonal art) fails one of these. `skip` rows at the edge (fill
+    wedge, safety inset) are ignored. Returns the step row, or 0 if none.
+    """
+    if skip:
+        y = _edge_step(lab[skip:], max_depth - skip, band=band, segments=segments,
+                       threshold=threshold, min_frac=min_frac, uniform_tol=uniform_tol, paper=paper)
+        return y + skip if y else 0
+    rows, cols = lab.shape[:2]
+    depth = min(max_depth, rows)
+    if depth < 3 * band + 1 or cols < segments:
+        return 0
+    edges = np.linspace(0, cols, segments + 1).astype(int)
+    strip = lab[:depth]
+    med = np.stack([np.median(strip[:, a:b], axis=1) for a, b in zip(edges[:-1], edges[1:])], axis=1)
+    med[..., 0] *= 100.0 / 255.0  # OpenCV L -> L*; a/b are already ~1:1
+    # A background strip starts at the edge, so each segment's outermost band
+    # is its reference (this tolerates shading along the edge).
+    outer = np.median(med[:band], axis=0)  # (segments, 3)
+    # Background (lid, bed, table) is roughly uniform along the edge; art and
+    # lettering are not.
+    ref = np.median(outer, axis=0)
+    if np.mean(np.linalg.norm(outer - ref, axis=1) <= uniform_tol) < min_frac:
+        return 0
+    # The page's own margin is the same color as its paper; a lid, bed or
+    # table is not.
+    if paper is not None and float(np.linalg.norm(ref - paper)) <= threshold:
+        return 0
+    # Per segment, the first row where the color departs from the reference
+    # and stays departed for two bands (a thin line near the edge does not).
+    positions = []
+    for j in range(segments):
+        for y in range(band, depth - 2 * band):
+            in1 = np.median(med[y:y + band, j], axis=0)
+            in2 = np.median(med[y + band:y + 2 * band, j], axis=0)
+            if (np.linalg.norm(in1 - outer[j]) > threshold
+                    and np.linalg.norm(in2 - outer[j]) > threshold):
+                # A lid/bed edge is sharp: right before it the color still
+                # matches the reference. A shadow or wash has drifted.
+                pre = np.median(med[y - band:y, j], axis=0)
+                if np.linalg.norm(pre - outer[j]) < threshold / 2:
+                    positions.append(y)
+                break
+    if len(positions) < min_frac * segments:
+        return 0
+    # A real page edge is a straight line parallel to the border, so the
+    # segments must agree on where it is; washes and diagonal art do not.
+    pos = np.sort(np.array(positions))
+    core = pos[: int(np.ceil(min_frac * segments))]
+    if core[-1] - core[0] > band + 0.015 * cols:
+        return 0
+    return int(core[-1])
+    # The page's own margin is the same color as its paper; a scanner lid,
+    # bed or table is not. Without this, a white margin in front of a
+    # full-width panel would be trimmed as if it were background.
+    if paper is not None and float(np.linalg.norm(ref - paper)) <= threshold:
+        return 0
+    for y in range(band, depth - 2 * band):
+        inner1 = np.median(med[y:y + band], axis=0)
+        inner2 = np.median(med[y + band:y + 2 * band], axis=0)
+        de1 = np.linalg.norm(outer - inner1, axis=1)
+        de2 = np.linalg.norm(outer - inner2, axis=1)
+        if np.mean((de1 > threshold) & (de2 > threshold)) >= min_frac:
+            return y
+    return 0
+
+
+def _corner_fill(lab: np.ndarray, corner: str) -> tuple[int, int] | None:
+    """Detect a uniform wedge (dark table corner, rotated fill) at a corner.
+
+    Flood-fills from the corner over similar colors; accepts a small,
+    triangle-like region that differs from what surrounds it. Returns the
+    region's (width, height) or None.
+    """
+    h, w = lab.shape[:2]
+    work = cv2.medianBlur(lab, 5)
+    if corner in ("tr", "br"):
+        work = work[:, ::-1]
+    if corner in ("bl", "br"):
+        work = work[::-1, :]
+    work = np.ascontiguousarray(work)
+    mask = np.zeros((h + 2, w + 2), np.uint8)
+    flags = 4 | cv2.FLOODFILL_FIXED_RANGE | cv2.FLOODFILL_MASK_ONLY | (255 << 8)
+    cv2.floodFill(work, mask, (0, 0), (0, 0, 0), (16, 10, 10), (16, 10, 10), flags)
+    region = mask[1:-1, 1:-1] > 0
+    ys, xs = np.nonzero(region)
+    if len(xs) == 0:
+        return None
+    rw, rh = int(xs.max()) + 1, int(ys.max()) + 1
+    area = int(region.sum())
+    if area < 0.002 * h * w:
+        return None
+    if min(rw / w, rh / h) > 0.15 or max(rw / w, rh / h) > 0.35:
+        return None
+    fill = area / float(rw * rh)
+    if not 0.25 <= fill <= 0.8:
+        return None
+    ring = cv2.dilate(region.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool) & ~region
+    if not np.any(ring):
+        return None
+    inside = np.median(work[region].astype(np.float32), axis=0)
+    outside = np.median(work[ring].astype(np.float32), axis=0)
+    d = inside - outside
+    d[0] *= 100.0 / 255.0
+    if float(np.linalg.norm(d)) <= 6.0:
+        return None
+    return rw, rh
 
 
 def trim_borders(
@@ -402,83 +526,64 @@ def trim_borders(
     profile_preset: str = "flatbed",
     edge_trim_pct: float | None = None,
 ) -> Trim:
-    """Detect background strips/page edges on a downscaled image.
+    """Detect background strips, corner wedges and deskew fill on a small image.
 
-    Scans inward up to 8% per edge looking for a color step (deltaE>6) between
-    outer and inner line bands. Also includes deskew wedge safety trim.
+    Each edge is scanned inward up to 8% for a color step that spans most of
+    the edge; the trim lands just inside it plus a 0.3% margin. Uniform
+    triangular corners are trimmed along their cheaper axis. Without a
+    detection only the safety inset (`edge_trim_pct`, default 0.5% flatbed /
+    1.5% phone) and the deskew wedge are applied.
     """
     h, w = img_small.shape[:2]
     if h < 20 or w < 20:
         return Trim()
     default_pct = 0.005 if profile_preset == "flatbed" else 0.015
     pct = default_pct if edge_trim_pct is None else max(0.0, edge_trim_pct) / 100.0
-    safety_x = int(round(w * pct))
-    safety_y = int(round(h * pct))
-    wedge_x = int(np.ceil(abs(np.tan(np.radians(skew_angle))) * h))
-    wedge_y = int(np.ceil(abs(np.tan(np.radians(skew_angle))) * w))
-    safety_x = max(safety_x, wedge_x)
-    safety_y = max(safety_y, wedge_y)
+    tan = abs(np.tan(np.radians(skew_angle)))
+    safety_x = max(int(round(w * pct)), int(np.ceil(tan * h)))
+    safety_y = max(int(round(h * pct)), int(np.ceil(tan * w)))
 
     bgr = img_small if img_small.ndim == 3 else cv2.cvtColor(img_small, cv2.COLOR_GRAY2BGR)
-    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    if bgr.shape[2] == 4:
+        bgr = cv2.cvtColor(bgr, cv2.COLOR_BGRA2BGR)
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+    labf = lab.astype(np.float32)
+    band = 7
+    margin = max(2, int(round(min(h, w) * 0.003)))
     max_x = max(1, int(w * 0.08))
     max_y = max(1, int(h * 0.08))
-    band = 6
-    margin = max(2, int(min(h, w) * 0.003))
 
-    def scan_left() -> int:
-        for x in range(band, max_x - band):
-            outer = lab[:, max(0, x - band):x, :]
-            inner = lab[:, x:min(w, x + band), :]
-            if outer.size == 0 or inner.size == 0:
-                continue
-            if _delta_e_lab(outer.reshape(-1, 3).mean(axis=0), inner.reshape(-1, 3).mean(axis=0)) > 6.0:
-                return min(max_x, x + band + margin)
-        return 0
+    # Page paper color: bright pixels of the central region.
+    center = labf[int(h * 0.2):int(h * 0.8), int(w * 0.2):int(w * 0.8)].reshape(-1, 3)
+    bright = center[center[:, 0] >= np.percentile(center[:, 0], 75)]
+    paper = np.median(bright, axis=0)
+    paper[0] *= 100.0 / 255.0
+    # Skip the deskew fill wedge and the safety inset: they are trimmed
+    # anyway, and a fill sliver must not become the reference color.
+    found = {
+        "left": _edge_step(labf.transpose(1, 0, 2), max_x, band=band, skip=safety_x, paper=paper),
+        "right": _edge_step(labf[:, ::-1].transpose(1, 0, 2), max_x, band=band, skip=safety_x, paper=paper),
+        "top": _edge_step(labf, max_y, band=band, skip=safety_y, paper=paper),
+        "bottom": _edge_step(labf[::-1], max_y, band=band, skip=safety_y, paper=paper),
+    }
+    trims = {k: (v + band + margin if v else 0) for k, v in found.items()}
 
-    def scan_right() -> int:
-        for x in range(band, max_x - band):
-            xr = w - x
-            outer = lab[:, xr:min(w, xr + band), :]
-            inner = lab[:, max(0, xr - band):xr, :]
-            if outer.size == 0 or inner.size == 0:
-                continue
-            if _delta_e_lab(outer.reshape(-1, 3).mean(axis=0), inner.reshape(-1, 3).mean(axis=0)) > 6.0:
-                return min(max_x, x + band + margin)
-        return 0
+    for corner in ("tl", "tr", "bl", "br"):
+        size = _corner_fill(lab, corner)
+        if size is None:
+            continue
+        rw, rh = size
+        side = "left" if corner[1] == "l" else "right"
+        vert = "top" if corner[0] == "t" else "bottom"
+        # Remove the wedge along whichever axis costs fewer pixels.
+        if rw * h <= rh * w:
+            trims[side] = max(trims[side], rw + margin)
+        else:
+            trims[vert] = max(trims[vert], rh + margin)
 
-    def scan_top() -> int:
-        for y in range(band, max_y - band):
-            outer = lab[max(0, y - band):y, :, :]
-            inner = lab[y:min(h, y + band), :, :]
-            if outer.size == 0 or inner.size == 0:
-                continue
-            if _delta_e_lab(outer.reshape(-1, 3).mean(axis=0), inner.reshape(-1, 3).mean(axis=0)) > 6.0:
-                return min(max_y, y + band + margin)
-        return 0
-
-    def scan_bottom() -> int:
-        for y in range(band, max_y - band):
-            yb = h - y
-            outer = lab[yb:min(h, yb + band), :, :]
-            inner = lab[max(0, yb - band):yb, :, :]
-            if outer.size == 0 or inner.size == 0:
-                continue
-            if _delta_e_lab(outer.reshape(-1, 3).mean(axis=0), inner.reshape(-1, 3).mean(axis=0)) > 6.0:
-                return min(max_y, y + band + margin)
-        return 0
-
-    left = max(safety_x, scan_left())
-    right = max(safety_x, scan_right())
-    top = max(safety_y, scan_top())
-    bottom = max(safety_y, scan_bottom())
-    # avoid trimming too much
-    left = min(left, w // 4)
-    right = min(right, w // 4)
-    top = min(top, h // 4)
-    bottom = min(bottom, h // 4)
-    if left + right >= w - 10:
-        left = right = safety_x
-    if top + bottom >= h - 10:
-        top = bottom = safety_y
-    return Trim(left=left, top=top, right=right, bottom=bottom)
+    detected = any(trims.values())
+    left = min(max(safety_x, trims["left"]), w // 4)
+    right = min(max(safety_x, trims["right"]), w // 4)
+    top = min(max(safety_y, trims["top"]), h // 4)
+    bottom = min(max(safety_y, trims["bottom"]), h // 4)
+    return Trim(left=left, top=top, right=right, bottom=bottom, detected=detected)
