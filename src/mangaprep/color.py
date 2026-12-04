@@ -36,51 +36,126 @@ def _to_gray(img: np.ndarray) -> np.ndarray:
 
 
 def estimate_background(gray_or_channel: np.ndarray, ksize: int | None = None) -> np.ndarray:
-    """Estimate smooth paper/background illumination.
+    """Estimate smooth paper/background illumination robustly.
 
-    Large morphological closing removes dark ink/screentones; blur smooths the
-    result. Computed on a downscaled copy then upsampled for speed.
+    Uses tiled 90th-percentile luminance on a downscaled copy, rejects
+    ink-dominated tiles, fills them from neighbors, then smooths and upsamples.
+    This prevents large dark regions from contaminating the background and
+    lifting blacks during flattening.
     """
     g = gray_or_channel
     if g.ndim != 2:
         g = _to_gray(g)
     h, w = g.shape[:2]
+    work = g.astype(np.float32)
+    max_side = 600
     scale = 1.0
-    work = g
-    max_side = 800
     if max(h, w) > max_side:
-        scale = max_side / max(h, w)
-        work = cv2.resize(g, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
-    k = ksize or max(31, int(min(work.shape[:2]) * 0.03) | 1)
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
-    bg = cv2.morphologyEx(work, cv2.MORPH_CLOSE, kernel)
-    bg = cv2.GaussianBlur(bg, (0, 0), sigmaX=k / 3, sigmaY=k / 3)
+        scale = max_side / float(max(h, w))
+        work = cv2.resize(g, (max(1, int(round(w * scale))), max(1, int(round(h * scale)))), interpolation=cv2.INTER_AREA).astype(np.float32)
+    wh, ww = work.shape[:2]
+    tile = max(8, int(min(wh, ww) / 20))
+    ty = max(1, int(np.ceil(wh / tile)))
+    tx = max(1, int(np.ceil(ww / tile)))
+    tiles = np.zeros((ty, tx), dtype=np.float32)
+    for iy in range(ty):
+        for ix in range(tx):
+            y0, y1 = iy * tile, min(wh, (iy + 1) * tile)
+            x0, x1 = ix * tile, min(ww, (ix + 1) * tile)
+            block = work[y0:y1, x0:x1]
+            bright = block[block >= 90]
+            if bright.size >= block.size * 0.2:
+                tiles[iy, ix] = float(np.percentile(bright, 90))
+            else:
+                tiles[iy, ix] = 0.0  # mark for fill
+
+    # Reject ink-dominated/empty tiles.
+    filled = tiles.copy()
+    valid = filled > 0
+    if np.any(valid):
+        fill_val = float(np.median(filled[valid]))
+    else:
+        fill_val = float(np.median(work))
+    filled[~valid] = fill_val
+    for _ in range(10):
+        changed = False
+        new_filled = filled.copy()
+        for iy in range(ty):
+            for ix in range(tx):
+                vals = []
+                for ny in range(max(0, iy - 1), min(ty, iy + 2)):
+                    for nx in range(max(0, ix - 1), min(tx, ix + 2)):
+                        if ny == iy and nx == ix:
+                            continue
+                        vals.append(filled[ny, nx])
+                if not vals:
+                    continue
+                neigh_med = float(np.median(vals))
+                if filled[iy, ix] < 0.8 * neigh_med or not valid[iy, ix]:
+                    new_filled[iy, ix] = max(new_filled[iy, ix], neigh_med)
+                    if not valid[iy, ix]:
+                        valid[iy, ix] = True
+                        changed = True
+                    elif filled[iy, ix] < 0.8 * neigh_med:
+                        changed = True
+        filled = new_filled
+        if not changed:
+            break
+    global_tile_med = float(np.median(filled))
+    filled = np.maximum(filled, 0.7 * global_tile_med)
+
+    # Smooth tile map and upsample.
+    tile_img = filled.astype(np.float32)
+    sigma = max(1.0, min(ty, tx) / 6.0)
+    tile_img = cv2.GaussianBlur(tile_img, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    bg_small = cv2.resize(tile_img, (ww, wh), interpolation=cv2.INTER_CUBIC)
+    bg_small = cv2.GaussianBlur(bg_small, (0, 0), sigmaX=max(1.0, tile / 1.5), sigmaY=max(1.0, tile / 1.5))
+    bg_small = np.maximum(bg_small, 0.7 * global_tile_med)
+    # Don't let dark image content pull bg down: where original is dark, push bg toward global.
     if scale != 1.0:
-        bg = cv2.resize(bg, (w, h), interpolation=cv2.INTER_CUBIC)
+        bg = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_CUBIC)
+    else:
+        bg = bg_small
+    bg = np.maximum(bg, 0.7 * global_tile_med)
     return np.clip(bg, 1, 255).astype(np.uint8)
 
 
 def flatten_background(img: np.ndarray, strength: float = 1.0) -> np.ndarray:
-    """Divide by estimated background to remove uneven lighting."""
+    """Remove uneven lighting with a luminance gain field.
+
+    Gain is global_median_bg/bg clamped to [0.9,1.6] and applied equally to
+    all channels, so dark ink is never lifted by background contamination.
+    """
     if strength <= 0:
         return img.copy()
     if img.ndim == 2:
-        bg = estimate_background(img).astype(np.float32)
-        out = img.astype(np.float32) * (255.0 / bg)
-        out = np.clip(out, 0, 255).astype(np.uint8)
-        if strength >= 1:
-            return out
-        return cv2.addWeighted(out, strength, img, 1 - strength, 0)
-    chans = cv2.split(img)
-    flat_chans = []
-    for c in chans:
-        bg = estimate_background(c).astype(np.float32)
-        out = c.astype(np.float32) * (255.0 / bg)
-        flat_chans.append(np.clip(out, 0, 255).astype(np.uint8))
-    out = cv2.merge(flat_chans)
-    if strength >= 1:
-        return out
-    return cv2.addWeighted(out, strength, img, 1 - strength, 0)
+        gray = img
+    elif img.shape[2] == 4:
+        gray = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+        gray = cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY)
+    else:
+        gray = cv2.cvtColor(img[:, :, :3], cv2.COLOR_BGR2GRAY)
+    bg = estimate_background(gray).astype(np.float32)
+    global_med = float(np.median(bg))
+    gain = global_med / np.clip(bg, 1.0, 255.0)
+    gain = np.clip(gain, 0.9, 1.6)
+    gain = cv2.GaussianBlur(gain.astype(np.float32), (0, 0), sigmaX=max(3.0, min(gray.shape[:2]) / 40.0))
+    if strength < 1.0:
+        gain = 1.0 + (gain - 1.0) * strength
+    dark_mask = gray.astype(np.float32) < 90.0
+    if img.ndim == 2:
+        out = np.clip(img.astype(np.float32) * gain, 0, 255)
+        out[dark_mask] = np.minimum(out[dark_mask], img.astype(np.float32)[dark_mask])
+        return out.astype(np.uint8)
+    if img.shape[2] == 4:
+        bgr = img[:, :, :3].astype(np.float32)
+        alpha = img[:, :, 3:4]
+        bgr = np.clip(bgr * gain[..., None], 0, 255)
+        bgr[dark_mask] = np.minimum(bgr[dark_mask], img[:, :, :3].astype(np.float32)[dark_mask])
+        return np.concatenate([bgr, alpha.astype(np.float32)], axis=2).astype(np.uint8)
+    out = np.clip(img.astype(np.float32) * gain[..., None], 0, 255)
+    out[dark_mask] = np.minimum(out[dark_mask], img.astype(np.float32)[dark_mask])
+    return out.astype(np.uint8)
 
 
 def classify_page(img: np.ndarray) -> str:

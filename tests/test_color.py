@@ -36,6 +36,20 @@ def test_flatten_background_reduces_gradient() -> None:
     assert after < before * 0.4
 
 
+def test_flatten_background_ignores_large_dark_region() -> None:
+    yy, xx = np.mgrid[0:400, 0:300]
+    img = np.clip(210 + (xx / 299.0) * 35 + (yy / 399.0) * 10, 0, 255).astype(np.uint8)
+    img[80:280, 60:210] = 10
+    before = img.copy()
+    flat = flatten_background(img, 1.0)
+    black_mask = before <= 15
+    assert float(np.mean(flat[black_mask])) <= float(np.mean(before[black_mask])) + 1.0
+    paper = before > 180
+    before_std = float(np.std(before[paper]))
+    after_std = float(np.std(flat[paper]))
+    assert after_std < before_std * 0.30
+
+
 def test_bw_normalization_preserves_screentone() -> None:
     img = make_halftone()
     profile = compute_profile([PageStats(245, 10, (245, 245, 245), "bw")])
