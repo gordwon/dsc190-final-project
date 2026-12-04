@@ -219,51 +219,95 @@ def rotate_90(img: np.ndarray, k: int) -> np.ndarray:
     return np.rot90(img, k=-k).copy()
 
 
-def estimate_skew(gray_small: np.ndarray, max_angle: float = 5.0) -> float:
-    """Estimate small page skew using robust Hough line angles.
+def _projection_scores(edges: np.ndarray, angle: float) -> tuple[float, float]:
+    """Sharpness of row and column projections of `edges` rotated by angle."""
+    h, w = edges.shape
+    m = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), angle, 1.0)
+    r = cv2.warpAffine(edges, m, (w, h), flags=cv2.INTER_LINEAR, borderValue=0)
+    rows = r.sum(axis=1, dtype=np.float64)
+    cols = r.sum(axis=0, dtype=np.float64)
+    return float(np.dot(rows, rows)), float(np.dot(cols, cols))
 
-    Uses median angle of near-horizontal/vertical long lines so diagonal art or
-    screentones do not dominate. Returns 0 when evidence is weak.
+
+def estimate_skew(gray_small: np.ndarray, max_angle: float = 5.0) -> float:
+    """Estimate page skew in degrees by projection-profile search.
+
+    Rotates the edge map through candidate angles and keeps the one whose row
+    and column projections are sharpest: panel borders, page edges and text
+    columns all line up at once. Accurate to a few hundredths of a degree,
+    which matters for flatbed scans where residual skew is usually 0.2-1 deg.
+    The result is the correction: rotate_keep_size(img, result) straightens
+    the page. Returns 0 when evidence is weak or the best angle lies at the
+    search limit (true skew outside +/- max_angle).
     """
     if gray_small.ndim != 2:
         gray_small = _to_gray(gray_small)
     h, w = gray_small.shape[:2]
+    scale = min(1.0, 1000.0 / max(h, w))
+    if scale < 1.0:
+        gray_small = cv2.resize(gray_small, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+    work_side = float(max(gray_small.shape[:2]))
     blur = cv2.GaussianBlur(gray_small, (3, 3), 0)
-    edges = cv2.Canny(blur, 50, 150, apertureSize=3)
-    min_len = int(min(h, w) * 0.15)
-    lines = cv2.HoughLinesP(
-        edges,
-        1,
-        np.pi / 1800,
-        threshold=80,
-        minLineLength=max(20, min_len),
-        maxLineGap=10,
-    )
-    if lines is None:
+    edges = cv2.Canny(blur, 50, 150) > 0
+    # Keep only edges oriented near horizontal/vertical (within the search
+    # range plus margin): diagonal art, speed lines and striped covers would
+    # otherwise create false peaks.
+    gx = cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3)
+    theta = np.degrees(np.arctan2(gy, gx)) % 90.0
+    off_axis = np.minimum(theta, 90.0 - theta)
+    edges &= off_axis <= max_angle + 2.0
+    if np.count_nonzero(edges) < 0.0005 * edges.size:
         return 0.0
-    angles: list[float] = []
-    for line in lines:
-        coords = line[0] if line.ndim == 2 else line
-        x1, y1, x2, y2 = [int(v) for v in coords]
-        dx = float(x2 - x1)
-        dy = float(y2 - y1)
-        length = (dx * dx + dy * dy) ** 0.5
-        if length < min_len:
-            continue
-        angle = float(np.degrees(np.arctan2(dy, dx)))
-        # Normalize to near horizontal or vertical.
-        while angle > 45:
-            angle -= 90
-        while angle < -45:
-            angle += 90
-        if abs(angle) <= max_angle:
-            angles.append(angle)
-    if len(angles) < 5:
+    # Slight blur widens the alignment peak so the coarse grid cannot step
+    # over it; padding keeps rotation from clipping edge mass (which would
+    # bias every estimate toward 0).
+    edges = cv2.GaussianBlur(edges.astype(np.float32), (0, 0), 1.5)
+    pad = int(np.ceil(np.sin(np.radians(max_angle + 1.0)) * max(edges.shape) / 2.0)) + 2
+    edges = cv2.copyMakeBorder(edges, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+
+    # Real skew tilts horizontal and vertical structure together; a
+    # deliberately slanted panel line only affects one axis. Score rows and
+    # columns separately, normalize each, and require both to agree.
+    coarse_step = 0.2
+    coarse = np.arange(-max_angle, max_angle + 1e-6, coarse_step)
+    rc = np.array([_projection_scores(edges, a) for a in coarse])
+    norm = np.median(rc, axis=0)
+    if np.any(norm <= 0):
         return 0.0
-    med = float(np.median(angles))
-    if abs(med) < 0.1:
+    scores = (rc[:, 0] / norm[0]) * (rc[:, 1] / norm[1])
+    i = int(np.argmax(scores))
+    # Gates below were calibrated on synthetic flatbed scans (page edge on a
+    # lid: prominence > 7, sharpness ~3) and real already-cropped phone pages
+    # (content-only evidence is weak and noisy). Below them, leaving the page
+    # alone beats rotating it the wrong way.
+    base = float(np.median(scores))
+    if scores[i] / base < 1.3:
         return 0.0
-    return med
+    if abs(coarse[i]) > max_angle - coarse_step / 2:
+        return 0.0  # best at the limit: real skew is out of range
+    # True alignment is a narrow spike; italic logos and broad diagonal art
+    # give a wide hump. Compare the peak with the scores ~1 degree away at
+    # 1000 px; shorter lines give proportionally wider peaks.
+    k = int(round(min(3.0, 1000.0 / work_side) / coarse_step))
+    side = [scores[j] for j in (i - k, i + k) if 0 <= j < len(scores)]
+    if side and scores[i] / float(np.mean(side)) < 1.25:
+        return 0.0
+    # Each axis that carries signal must itself peak at the chosen angle. A
+    # slanted panel divider can win the column axis, but at its angle the
+    # row structure (panel borders, page edges) is misaligned.
+    for ax in (0, 1):
+        curve = rc[:, ax] / norm[ax]
+        if curve.max() < 1.03:
+            continue  # no structure on this axis
+        lo, hi = max(0, i - k), min(len(curve), i + k + 1)
+        if curve[i] < 0.97 * float(curve[lo:hi].max()):
+            return 0.0
+    fine = np.arange(coarse[i] - coarse_step, coarse[i] + coarse_step + 1e-6, 0.02)
+    frc = np.array([_projection_scores(edges, a) for a in fine])
+    fscores = (frc[:, 0] / norm[0]) * (frc[:, 1] / norm[1])
+    best = float(fine[int(np.argmax(fscores))])
+    return 0.0 if abs(best) < 0.05 else round(best, 2)
 
 
 def rotate_keep_size(img: np.ndarray, angle: float, border_value: int | tuple[int, int, int] = 255) -> np.ndarray:

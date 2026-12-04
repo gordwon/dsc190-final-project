@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+import pytest
 
 from mangaprep.geometry import estimate_skew, rotate_keep_size, rotate_90
 
@@ -48,3 +49,39 @@ def test_rotate_90_shape_orientation() -> None:
     r = rotate_90(img, 1)
     assert r.shape == (20, 10)
     assert r[0, 9] == 255
+
+
+def draw_manga_page(slanted_divider: bool = False) -> np.ndarray:
+    """Page on a gray lid: panel grid, text columns, optional slanted divider."""
+    img = np.full((1000, 720), 190, dtype=np.uint8)  # lid
+    img[30:970, 25:695] = 235  # page
+    cv2.rectangle(img, (60, 60), (660, 460), 20, 3)
+    cv2.rectangle(img, (60, 490), (660, 940), 20, 3)
+    for x in range(420, 640, 28):  # vertical text columns
+        for y in range(90, 300, 22):
+            cv2.rectangle(img, (x, y), (x + 14, y + 14), 30, -1)
+    if slanted_divider:
+        # Deliberately slanted divider (~4 deg), common in manga layouts.
+        cv2.line(img, (330, 60), (360, 460), 20, 3)
+    return img
+
+
+@pytest.mark.parametrize("angle", [0.3, -0.6, 1.2, -2.5])
+def test_estimate_skew_small_flatbed_angles(angle: float) -> None:
+    img = rotate_keep_size(draw_manga_page(), angle, border_value=190)
+    assert abs(estimate_skew(img) + angle) <= 0.06
+
+
+def test_slanted_panel_divider_is_not_skew() -> None:
+    assert estimate_skew(draw_manga_page(slanted_divider=True)) == 0.0
+    img = rotate_keep_size(draw_manga_page(slanted_divider=True), 0.8, border_value=190)
+    assert abs(estimate_skew(img) + 0.8) <= 0.1
+
+
+def test_diagonal_stripes_do_not_trigger_rotation() -> None:
+    # A striped cover: strong straight edges, none of them page-aligned.
+    img = np.full((1000, 700), 240, dtype=np.uint8)
+    for k in range(-1000, 1700, 120):
+        pts = np.array([[k, 0], [k + 60, 0], [k + 60 - 577, 1000], [k - 577, 1000]], np.int32)
+        cv2.fillPoly(img, [pts], 90)
+    assert estimate_skew(img) == 0.0
