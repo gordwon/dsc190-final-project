@@ -1,0 +1,6 @@
+samples/
+out/
+*.cbz
+.venv/
+__pycache__/
+*.egg-info/
