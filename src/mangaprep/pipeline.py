@@ -278,7 +278,7 @@ def _resize_keep(img: np.ndarray, max_w: int | None, max_h: int | None) -> np.nd
     return cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
 
 
-def _render_one(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], str]) -> list[str]:
+def render_page(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], str]) -> list[str]:
     cfg_d, analysis_d, consensus_d, profile_d, out_dir = args
     cfg = Config(**cfg_d)
     a = analysis_d
@@ -367,9 +367,9 @@ def run(cfg: Config) -> Result:
                 tasks.append((dataclasses.asdict(cfg), dataclasses.asdict(a) | {"source": str(a.source)}, dataclasses.asdict(c), dataclasses.asdict(plan.profile), str(render_dir)))
             if cfg.workers > 1 and len(tasks) > 1:
                 with ProcessPoolExecutor(max_workers=cfg.workers) as ex:
-                    results = list(tqdm(ex.map(_render_one, tasks), total=len(tasks), desc="render"))
+                    results = list(tqdm(ex.map(render_page, tasks), total=len(tasks), desc="render"))
             else:
-                results = [_render_one(t) for t in tqdm(tasks, desc="render")]
+                results = [render_page(t) for t in tqdm(tasks, desc="render")]
             # deterministic sequential rename
             seq_paths: list[Path] = []
             flat = [Path(p) for group in results for p in group]
