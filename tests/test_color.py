@@ -98,6 +98,28 @@ def test_classify_yellowed_bw_as_bw() -> None:
     assert classify_page(img) == "bw"
 
 
+def test_classify_unevenly_yellowed_bw_as_bw() -> None:
+    # Phone scan: tint drifts from neutral gray to strong yellow-tan across the
+    # page, with large black areas and mid-gray tone.
+    yy, xx = np.mgrid[0:400, 0:300].astype(np.float32)
+    t = xx / 299.0
+    img = np.zeros((400, 300, 3), dtype=np.float32)
+    img[..., 0] = 215 - 60 * t  # B drops -> yellow
+    img[..., 1] = 215 - 10 * t
+    img[..., 2] = 215 + 15 * t
+    img[100:250, 40:200] *= 0.08  # black hair/clothing
+    img[300:360, 60:260] *= 0.55  # screentone gray
+    assert classify_page(np.clip(img, 0, 255).astype(np.uint8)) == "bw"
+
+
+def test_classify_small_red_accent_on_yellow_paper_as_color() -> None:
+    img = np.zeros((400, 300, 3), dtype=np.uint8)
+    img[:] = (170, 215, 235)
+    cv2.rectangle(img, (40, 40), (100, 120), (60, 30, 225), -1)  # ~4% red
+    cv2.putText(img, "TEXT", (30, 300), cv2.FONT_HERSHEY_SIMPLEX, 2, (20, 20, 20), 4)
+    assert classify_page(img) == "color"
+
+
 def test_classify_color_page() -> None:
     img = np.full((200, 300, 3), 245, dtype=np.uint8)
     cv2.rectangle(img, (20, 20), (140, 180), (30, 30, 220), -1)

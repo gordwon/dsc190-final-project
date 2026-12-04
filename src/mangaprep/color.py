@@ -162,38 +162,35 @@ def flatten_background(img: np.ndarray, strength: float = 1.0) -> np.ndarray:
 def classify_page(img: np.ndarray) -> str:
     """Classify page as bw or color while ignoring yellowed paper.
 
-    Paper tint is neutralized by dividing by estimated paper RGB, then chroma
-    is measured on non-paper pixels. This keeps black text on yellowed paper
-    classified as B/W while detecting real colored ink.
+    Paper tint varies across a phone scan (yellowing, uneven light), so a single
+    global paper color leaves residual tint that looks like color. Instead the
+    local paper tint (a smooth a*/b* field estimated from bright pixels) is
+    subtracted, and the page is color only if a meaningful fraction of pixels
+    still has strong chroma relative to its surrounding paper.
     """
     if img.ndim == 2:
         return "bw"
     bgr = img[:, :, :3] if img.shape[2] == 4 else img
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-    bright_thr = np.percentile(gray, 70)
-    paper_mask = gray >= bright_thr
-    if np.any(paper_mask):
-        paper = np.median(bgr[paper_mask].reshape(-1, 3), axis=0).astype(np.float32)
-    else:
-        paper = np.array([255.0, 255.0, 255.0], dtype=np.float32)
-    paper = np.clip(paper, 40.0, 255.0)
-    norm = np.clip(bgr.astype(np.float32) * (255.0 / paper.reshape(1, 1, 3)), 0, 255).astype(np.uint8)
-
-    lab = cv2.cvtColor(norm, cv2.COLOR_BGR2LAB).astype(np.float32)
-    l, a, b_ch = cv2.split(lab)
-    chroma = np.sqrt((a - 128.0) ** 2 + (b_ch - 128.0) ** 2)
-    ink_mask = l < np.percentile(l, 85)
-    if not np.any(ink_mask):
-        return "bw"
-    chroma_ink = chroma[ink_mask]
-    l_ink = l[ink_mask]
-    strong = chroma_ink > 16.0
-    # Dark neutral pixels can have small numerical chroma noise; require stronger
-    # signal for very dark pixels.
-    strong &= (l_ink > 40.0) | (chroma_ink > 28.0)
-    frac = float(np.mean(strong))
-    mean_chroma = float(np.mean(chroma_ink[strong])) if np.any(strong) else 0.0
-    return "color" if frac > 0.02 and mean_chroma > 10.0 else "bw"
+    h, w = bgr.shape[:2]
+    scale = min(1.0, 600.0 / max(h, w))
+    if scale < 1.0:
+        bgr = cv2.resize(bgr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    l = lab[:, :, 0]
+    a = lab[:, :, 1] - 128.0
+    b = lab[:, :, 2] - 128.0
+    bright = (l >= np.percentile(l, 60)).astype(np.float32)
+    sigma = max(bgr.shape[:2]) / 15.0
+    weight = cv2.GaussianBlur(bright, (0, 0), sigma) + 1e-3
+    local_a = cv2.GaussianBlur(a * bright, (0, 0), sigma) / weight
+    local_b = cv2.GaussianBlur(b * bright, (0, 0), sigma) / weight
+    local_l = cv2.GaussianBlur(l * bright, (0, 0), sigma) / weight
+    # Paper tint is a reflectance effect: darker ink on tinted paper carries
+    # proportionally less of the tint, so scale the expected tint by lightness.
+    k = np.clip(l / np.maximum(local_l, 1.0), 0.0, 1.0)
+    chroma = np.sqrt((a - k * local_a) ** 2 + (b - k * local_b) ** 2)
+    frac = float(np.mean(chroma > 25.0))
+    return "color" if frac > 0.005 else "bw"
 
 
 def compute_page_stats(img: np.ndarray) -> PageStats:
