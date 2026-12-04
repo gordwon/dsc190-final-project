@@ -9,8 +9,8 @@ Repository: <https://github.com/gordwon/dsc190-final-project>
 ## Install
 
 ```bash
-uv add "git+https://github.com/<user>/dsc190-final-project.git"
-uvx --from git+https://github.com/<user>/dsc190-final-project.git mangaprep --help
+uv add "git+https://github.com/gordwon/dsc190-final-project.git"
+uvx --from git+https://github.com/gordwon/dsc190-final-project.git mangaprep --help
 ```
 
 Optional PDF input support:

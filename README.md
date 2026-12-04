@@ -9,13 +9,13 @@ folder, .cbz, or .pdf.
 Install from GitHub:
 
 ```bash
-uv add "git+https://github.com/<user>/dsc190-final-project.git"
+uv add "git+https://github.com/gordwon/dsc190-final-project.git"
 ```
 
 Run without adding to a project:
 
 ```bash
-uvx --from git+https://github.com/<user>/dsc190-final-project.git mangaprep --help
+uvx --from git+https://github.com/gordwon/dsc190-final-project.git mangaprep --help
 ```
 
 Clean a raw B&W volume into a .cbz:
