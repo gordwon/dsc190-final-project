@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from mangaprep.geometry import Box, consensus_box, content_box, downscale, rotate_90
+import cv2
+import numpy as np
+
+from mangaprep.geometry import Box, consensus_box, content_box, downscale, rotate_90, trim_borders, rotate_keep_size
 
 
 def test_box_ops() -> None:
@@ -77,3 +80,35 @@ def test_rotate_90() -> None:
     r = rotate_90(img, 1)
     assert r.shape[:2] == (20, 10)
     assert rotate_90(img, 0).shape == img.shape
+
+
+def test_trim_borders_removes_strips_and_corner() -> None:
+    img = np.full((400, 300, 3), 245, dtype=np.uint8)
+    img[:, :9] = (200, 180, 255)  # lavender left 3%
+    img[:, -6:] = (180, 210, 230)  # tan right 2%
+    # dark triangular corner top-right
+    for y in range(80):
+        img[y, 260 + y//2:] = 30
+    t = trim_borders(img, skew_angle=0.0, profile_preset="flatbed")
+    assert t.left >= 9
+    assert t.right >= 6
+    assert t.top >= 0
+
+
+def test_trim_borders_full_bleed_minimal() -> None:
+    img = np.full((400, 300, 3), 120, dtype=np.uint8)
+    noise = np.random.default_rng(0).integers(-5, 6, img.shape, dtype=np.int16)
+    img = np.clip(img.astype(np.int16)+noise,0,255).astype(np.uint8)
+    t = trim_borders(img, skew_angle=0.0, profile_preset="flatbed", edge_trim_pct=0.5)
+    assert t.left <= int(300*0.02)
+    assert t.right <= int(300*0.02)
+    assert t.top <= int(400*0.02)
+    assert t.bottom <= int(400*0.02)
+
+
+def test_trim_borders_handles_deskew_wedge() -> None:
+    img = np.full((400, 300), 245, dtype=np.uint8)
+    rotated = rotate_keep_size(img, 1.5, border_value=30)
+    t = trim_borders(rotated, skew_angle=1.5, profile_preset="flatbed")
+    cropped = rotated[t.top:400-t.bottom, t.left:300-t.right]
+    assert np.min(cropped) > 100

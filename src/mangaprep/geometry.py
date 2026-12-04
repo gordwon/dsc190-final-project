@@ -378,3 +378,107 @@ def split_spread(
     if reading_order == "ltr":
         return left.copy(), right.copy()
     raise ValueError(f"Unknown reading_order: {reading_order}")
+
+
+@dataclass(frozen=True)
+class Trim:
+    left: int = 0
+    top: int = 0
+    right: int = 0
+    bottom: int = 0
+
+
+def _delta_e_lab(lab1: np.ndarray, lab2: np.ndarray) -> float:
+    # Approximate deltaE in OpenCV LAB units scaled to perceptual-ish range.
+    d = lab1.astype(np.float32) - lab2.astype(np.float32)
+    # OpenCV LAB: L*255/100, a,b 0-255 centered at 128
+    d[..., 0] *= 100.0 / 255.0
+    return float(np.sqrt(np.mean(np.sum(d * d, axis=-1))))
+
+
+def trim_borders(
+    img_small: np.ndarray,
+    skew_angle: float = 0.0,
+    profile_preset: str = "flatbed",
+    edge_trim_pct: float | None = None,
+) -> Trim:
+    """Detect background strips/page edges on a downscaled image.
+
+    Scans inward up to 8% per edge looking for a color step (deltaE>6) between
+    outer and inner line bands. Also includes deskew wedge safety trim.
+    """
+    h, w = img_small.shape[:2]
+    if h < 20 or w < 20:
+        return Trim()
+    default_pct = 0.005 if profile_preset == "flatbed" else 0.015
+    pct = default_pct if edge_trim_pct is None else max(0.0, edge_trim_pct) / 100.0
+    safety_x = int(round(w * pct))
+    safety_y = int(round(h * pct))
+    wedge_x = int(np.ceil(abs(np.tan(np.radians(skew_angle))) * h))
+    wedge_y = int(np.ceil(abs(np.tan(np.radians(skew_angle))) * w))
+    safety_x = max(safety_x, wedge_x)
+    safety_y = max(safety_y, wedge_y)
+
+    bgr = img_small if img_small.ndim == 3 else cv2.cvtColor(img_small, cv2.COLOR_GRAY2BGR)
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    max_x = max(1, int(w * 0.08))
+    max_y = max(1, int(h * 0.08))
+    band = 6
+    margin = max(2, int(min(h, w) * 0.003))
+
+    def scan_left() -> int:
+        for x in range(band, max_x - band):
+            outer = lab[:, max(0, x - band):x, :]
+            inner = lab[:, x:min(w, x + band), :]
+            if outer.size == 0 or inner.size == 0:
+                continue
+            if _delta_e_lab(outer.reshape(-1, 3).mean(axis=0), inner.reshape(-1, 3).mean(axis=0)) > 6.0:
+                return min(max_x, x + band + margin)
+        return 0
+
+    def scan_right() -> int:
+        for x in range(band, max_x - band):
+            xr = w - x
+            outer = lab[:, xr:min(w, xr + band), :]
+            inner = lab[:, max(0, xr - band):xr, :]
+            if outer.size == 0 or inner.size == 0:
+                continue
+            if _delta_e_lab(outer.reshape(-1, 3).mean(axis=0), inner.reshape(-1, 3).mean(axis=0)) > 6.0:
+                return min(max_x, x + band + margin)
+        return 0
+
+    def scan_top() -> int:
+        for y in range(band, max_y - band):
+            outer = lab[max(0, y - band):y, :, :]
+            inner = lab[y:min(h, y + band), :, :]
+            if outer.size == 0 or inner.size == 0:
+                continue
+            if _delta_e_lab(outer.reshape(-1, 3).mean(axis=0), inner.reshape(-1, 3).mean(axis=0)) > 6.0:
+                return min(max_y, y + band + margin)
+        return 0
+
+    def scan_bottom() -> int:
+        for y in range(band, max_y - band):
+            yb = h - y
+            outer = lab[yb:min(h, yb + band), :, :]
+            inner = lab[max(0, yb - band):yb, :, :]
+            if outer.size == 0 or inner.size == 0:
+                continue
+            if _delta_e_lab(outer.reshape(-1, 3).mean(axis=0), inner.reshape(-1, 3).mean(axis=0)) > 6.0:
+                return min(max_y, y + band + margin)
+        return 0
+
+    left = max(safety_x, scan_left())
+    right = max(safety_x, scan_right())
+    top = max(safety_y, scan_top())
+    bottom = max(safety_y, scan_bottom())
+    # avoid trimming too much
+    left = min(left, w // 4)
+    right = min(right, w // 4)
+    top = min(top, h // 4)
+    bottom = min(bottom, h // 4)
+    if left + right >= w - 10:
+        left = right = safety_x
+    if top + bottom >= h - 10:
+        top = bottom = safety_y
+    return Trim(left=left, top=top, right=right, bottom=bottom)

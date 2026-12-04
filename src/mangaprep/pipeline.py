@@ -22,7 +22,7 @@ from PIL import Image
 from tqdm import tqdm
 
 from .color import VolumeProfile, classify_page, compute_page_stats, compute_profile, normalize
-from .geometry import Box, content_box, downscale, estimate_skew, find_gutter_x, is_spread, rotate_90, rotate_keep_size, split_spread
+from .geometry import Box, content_box, downscale, estimate_skew, find_gutter_x, is_spread, rotate_90, rotate_keep_size, split_spread, trim_borders
 from .io_handler import InputError, open_input, write_cbz, write_folder, write_pdf
 
 
@@ -52,6 +52,12 @@ class Config:
     debug_vis: bool = False
     spread_threshold: float = 1.2
     no_split: list[str] = field(default_factory=list)
+    contrast: float = 1.15
+    saturation: float = 1.15
+    paper_white: int = 255
+    whiten: bool = True
+    edge_trim: float | None = None
+    rotate_page: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -67,6 +73,8 @@ class PageAnalysis:
     gutter_x: int | None
     aspect: float
     gutter_score: float
+    trim: tuple[int, int, int, int] = (0, 0, 0, 0)
+    paper_rgb_before: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
 @dataclass
@@ -131,6 +139,23 @@ def _is_excluded(idx: int, name: str, patterns: list[str]) -> bool:
     return False
 
 
+def _page_rotate_k(idx: int, name: str, patterns: list[str]) -> int:
+    for pat in patterns:
+        pat = pat.strip()
+        if not pat or ":" not in pat:
+            continue
+        key, deg_s = pat.rsplit(":", 1)
+        key = key.strip()
+        try:
+            deg = int(deg_s.strip())
+        except ValueError:
+            continue
+        match = (key.isdigit() and int(key) == idx) or Path(name).match(key) or name == key
+        if match:
+            return {0: 0, 90: 1, 180: 2, 270: 3}.get(deg % 360, 0)
+    return 0
+
+
 def _gutter_score(gray: np.ndarray) -> float:
     h, w = gray.shape[:2]
     center = w // 2
@@ -153,6 +178,7 @@ def _analyze_one(args: tuple[int, str, dict[str, Any]]) -> dict[str, Any]:
     h, w = img.shape[:2]
     # Orientation
     rot_k = {0: 0, 90: 1, 180: 2, 270: 3}.get(int(cfg.rotate), 0)
+    rot_k = (rot_k + _page_rotate_k(i, path.name, cfg.rotate_page)) % 4
     if rot_k:
         img = rotate_90(img, rot_k)
         h, w = img.shape[:2]
@@ -172,14 +198,27 @@ def _analyze_one(args: tuple[int, str, dict[str, Any]]) -> dict[str, Any]:
     small_for_crop = small
     if abs(skew) > 0.1:
         small_for_crop = rotate_keep_size(small, skew, border_value=255)
+    trim = trim_borders(small_for_crop, skew_angle=skew, profile_preset=cfg.profile_preset, edge_trim_pct=cfg.edge_trim)
     gray_crop = cv2.cvtColor(small_for_crop, cv2.COLOR_BGR2GRAY) if small_for_crop.ndim == 3 else small_for_crop
     box_small = content_box(gray_crop)
+    box_small = Box(
+        max(box_small.x0, trim.left),
+        max(box_small.y0, trim.top),
+        min(box_small.x1, gray_crop.shape[1] - trim.right),
+        min(box_small.y1, gray_crop.shape[0] - trim.bottom),
+    ).clamp(gray_crop.shape[1], gray_crop.shape[0])
     box_full = Box(
         int(round(box_small.x0 / scale)),
         int(round(box_small.y0 / scale)),
         int(round(box_small.x1 / scale)),
         int(round(box_small.y1 / scale)),
     ).clamp(w, h)
+    trim_full = (
+        int(round(trim.left / scale)),
+        int(round(trim.top / scale)),
+        int(round(trim.right / scale)),
+        int(round(trim.bottom / scale)),
+    )
     mode = classify_page(img) if cfg.mode == "auto" else cfg.mode
     stats = compute_page_stats(img)
     stats = dataclasses.replace(stats, mode=mode)
@@ -196,6 +235,8 @@ def _analyze_one(args: tuple[int, str, dict[str, Any]]) -> dict[str, Any]:
         "aspect": aspect,
         "gutter_score": gscore,
         "stats": dataclasses.asdict(stats),
+        "trim": trim_full,
+        "paper_rgb_before": stats.paper_rgb,
     }
 
 
@@ -216,6 +257,8 @@ def analyze(pages: list[Path], cfg: Config) -> Plan:
             index=r["index"], source=Path(r["source"]), width=r["width"], height=r["height"],
             mode=r["mode"], skew=r["skew"], content=content, is_spread=r["is_spread"],
             gutter_x=r["gutter_x"], aspect=r["aspect"], gutter_score=r["gutter_score"],
+            trim=tuple(r.get("trim", (0,0,0,0))),
+            paper_rgb_before=tuple(r.get("paper_rgb_before", (0.0,0.0,0.0))),
         ))
         s = r["stats"]
         from .color import PageStats
@@ -255,6 +298,14 @@ def analyze(pages: list[Path], cfg: Config) -> Plan:
         if included[i] or not cfg.crop:
             continue
         consensus[i] = a.content
+    # Phone profile: prefer per-page detected trims when strong.
+    if cfg.profile_preset == "phone":
+        for i, a in enumerate(analyses):
+            if not cfg.crop:
+                continue
+            t = a.trim
+            if max(t) > max(2, int(min(a.width, a.height) * 0.01)):
+                consensus[i] = a.content
     return Plan(pages=analyses, profile=profile, consensus=consensus)
 
 
@@ -288,6 +339,7 @@ def render_page(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict
     path = Path(a["source"])
     img = _load_image(path)
     rot_k = {0: 0, 90: 1, 180: 2, 270: 3}.get(int(cfg.rotate), 0)
+    rot_k = (rot_k + _page_rotate_k(int(a["index"]), path.name, cfg.rotate_page)) % 4
     if rot_k:
         img = rotate_90(img, rot_k)
 
@@ -396,12 +448,14 @@ def run(cfg: Config) -> Result:
 
 
 def _print_dry_run(plan: Plan, cfg: Config) -> None:
-    print(f"{'idx':>4} {'name':<24} {'size':>10} {'mode':>5} {'spread':>6} {'skew':>7} {'content':>20}")
+    print(f"{'idx':>4} {'name':<24} {'size':>10} {'mode':>5} {'spread':>10} {'skew':>7} {'trim(l,t,r,b)':>14} {'paperRGB->pred':>20}")
     for a, c in zip(plan.pages, plan.consensus):
         spread = f"{'yes' if a.is_spread else 'no'}:{a.aspect:.2f}/{a.gutter_score:.2f}"
-        print(f"{a.index:4d} {a.source.name[:24]:<24} {a.width}x{a.height:>5} {a.mode:>5} {spread:>10} {a.skew:7.2f} {c.x0},{c.y0},{c.x1},{c.y1}")
+        pr = tuple(int(round(x)) for x in a.paper_rgb_before)
+        pred = (255,255,255) if a.mode=='bw' else pr
+        print(f"{a.index:4d} {a.source.name[:24]:<24} {a.width}x{a.height:>5} {a.mode:>5} {spread:>10} {a.skew:7.2f} {str(a.trim):>14} {str(pr)+'->'+str(pred):>20}")
     p = plan.profile
-    print(f"profile bw_white={p.bw_paper_white:.1f} bw_black={p.bw_black_point:.1f} color_paper={p.color_paper_rgb}")
+    print(f"profile bw_white={p.bw_paper_white:.1f} bw_black={p.bw_black_point:.1f} color_paper={tuple(round(x,1) for x in p.color_paper_rgb)}")
 
 
 def _write_debug_vis(pages: list[Path], plan: Plan, cfg: Config, dbg_dir: Path) -> None:
@@ -409,21 +463,53 @@ def _write_debug_vis(pages: list[Path], plan: Plan, cfg: Config, dbg_dir: Path) 
     for src, a, c in zip(pages, plan.pages, plan.consensus):
         img = _load_image(src)
         rot_k = {0: 0, 90: 1, 180: 2, 270: 3}.get(int(cfg.rotate), 0)
+        rot_k = (rot_k + _page_rotate_k(a.index, src.name, cfg.rotate_page)) % 4
         if rot_k:
             img = rotate_90(img, rot_k)
-        vis = img.copy()
-        if vis.ndim == 2:
-            vis = cv2.cvtColor(vis, cv2.COLOR_GRAY2BGR)
-        cv2.rectangle(vis, (c.x0, c.y0), (c.x1, c.y1), (0, 255, 0), 3)
+        before = img.copy()
+        if before.ndim == 2:
+            before_vis = cv2.cvtColor(before, cv2.COLOR_GRAY2BGR)
+        else:
+            before_vis = before[:, :, :3].copy() if before.shape[2] == 4 else before.copy()
+        cv2.rectangle(before_vis, (c.x0, c.y0), (c.x1, c.y1), (0, 255, 0), 3)
         ac = a.content
-        cv2.rectangle(vis, (ac.x0, ac.y0), (ac.x1, ac.y1), (0, 0, 255), 2)
+        cv2.rectangle(before_vis, (ac.x0, ac.y0), (ac.x1, ac.y1), (0, 0, 255), 2)
         if a.is_spread and a.gutter_x is not None:
-            cv2.line(vis, (a.gutter_x, 0), (a.gutter_x, vis.shape[0]), (255, 0, 0), 2)
-        cv2.putText(vis, f"skew={a.skew:.2f} mode={a.mode}", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
-        after = vis
-        side = np.hstack([cv2.resize(img if img.ndim==3 else cv2.cvtColor(img,cv2.COLOR_GRAY2BGR), (after.shape[1], after.shape[0])), after])
-        h, w = side.shape[:2]
-        if w > 1600:
-            s = 1600 / w
-            side = cv2.resize(side, (1600, int(h*s)), interpolation=cv2.INTER_AREA)
+            cv2.line(before_vis, (a.gutter_x, 0), (a.gutter_x, before_vis.shape[0]), (255, 0, 0), 2)
+
+        # processed right panel
+        work = before.copy()
+        if cfg.deskew and abs(a.skew) > 0.1:
+            border = 255
+            if work.ndim == 3:
+                border = tuple(int(x) for x in np.median(work.reshape(-1, work.shape[2]), axis=0))
+            work = rotate_keep_size(work, a.skew, border_value=border)
+        if cfg.crop:
+            x0, y0, x1, y1 = c.clamp(work.shape[1], work.shape[0]).x0, c.y0, c.x1, c.y1
+            if x1 > x0 and y1 > y0:
+                work = work[y0:y1, x0:x1]
+        mode = a.mode if cfg.mode == "auto" else cfg.mode
+        work = normalize(work, mode, plan.profile, gamma=cfg.gamma, contrast=cfg.contrast, threshold=cfg.threshold, paper_white=cfg.paper_white, saturation=cfg.saturation, whiten=cfg.whiten)
+        after_vis = work if work.ndim == 3 else cv2.cvtColor(work, cv2.COLOR_GRAY2BGR)
+        pr = tuple(int(round(x)) for x in a.paper_rgb_before)
+        # estimate after paper RGB
+        if after_vis.ndim == 3:
+            g = cv2.cvtColor(after_vis, cv2.COLOR_BGR2GRAY)
+            mask = g >= np.percentile(g, 60)
+            pa = tuple(int(round(x)) for x in np.median(after_vis[mask].reshape(-1,3)[:, ::-1], axis=0)) if np.any(mask) else pr
+        else:
+            pa = pr
+        label = f"mode={mode} skew={a.skew:.2f} paper {pr}->{pa} trim={a.trim}"
+        cv2.putText(before_vis, label, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+        cv2.putText(after_vis, "processed", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+        h = 900
+        bw = int(before_vis.shape[1] * h / max(1, before_vis.shape[0]))
+        aw = int(after_vis.shape[1] * h / max(1, after_vis.shape[0]))
+        side = np.hstack([
+            cv2.resize(before_vis, (bw, h), interpolation=cv2.INTER_AREA),
+            cv2.resize(after_vis, (aw, h), interpolation=cv2.INTER_AREA),
+        ])
+        if side.shape[1] > 1600:
+            s = 1600 / side.shape[1]
+            side = cv2.resize(side, (1600, int(side.shape[0]*s)), interpolation=cv2.INTER_AREA)
         cv2.imwrite(str(dbg_dir / f"debug_{a.index:04d}.jpg"), side)
