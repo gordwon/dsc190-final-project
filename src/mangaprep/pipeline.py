@@ -278,7 +278,8 @@ def _resize_keep(img: np.ndarray, max_w: int | None, max_h: int | None) -> np.nd
     return cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
 
 
-def render_page(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], str]) -> list[str]:
+def render_page(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], str]) -> list[Path]:
+    """Render one analyzed page at full resolution; top-level for process pool."""
     cfg_d, analysis_d, consensus_d, profile_d, out_dir = args
     cfg = Config(**cfg_d)
     a = analysis_d
@@ -295,8 +296,7 @@ def render_page(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict
     if a["is_spread"] and a["gutter_x"] is not None:
         parts = list(split_spread(img, int(a["gutter_x"]), cfg.reading_order))
 
-    out_paths: list[str] = []
-    base_index = a["index"] * 10  # temporary; pipeline renames sequentially
+    out_paths: list[Path] = []
     for pi, part in enumerate(parts):
         work = part
         # deskew at full res
@@ -307,13 +307,11 @@ def render_page(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict
             work = rotate_keep_size(work, a["skew"], border_value=border)
         # crop
         if cfg.crop:
-            h, w = work.shape[:2]
             # scale consensus from original oriented size to this part if split
             if len(parts) == 2:
                 oh, ow = a["height"], a["width"]
                 gx = int(a["gutter_x"])
                 if cfg.reading_order == "rtl":
-                    # first is right, second is left
                     part_box = Box(max(0, consensus.x0 - gx), consensus.y0, max(0, consensus.x1 - gx), consensus.y1) if pi == 0 else Box(consensus.x0, consensus.y0, min(gx, consensus.x1), consensus.y1)
                 else:
                     part_box = Box(consensus.x0, consensus.y0, min(gx, consensus.x1), consensus.y1) if pi == 0 else Box(max(0, consensus.x0 - gx), consensus.y0, max(0, consensus.x1 - gx), consensus.y1)
@@ -325,20 +323,15 @@ def render_page(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict
             if x1 > x0 and y1 > y0:
                 work = work[y0:y1, x0:x1]
         # tone
-        mode = a["mode"]
-        if cfg.mode != "auto":
-            mode = cfg.mode
+        mode = a["mode"] if cfg.mode == "auto" else cfg.mode
         work = normalize(work, mode, profile, gamma=cfg.gamma, contrast=1.0, threshold=cfg.threshold)
-        # ensure 3-channel? keep grayscale for bw
-        if mode == "bw" and work.ndim == 2:
-            pass
         # resize
         work = _resize_keep(work, cfg.max_width, cfg.max_height)
         ext = ".png" if cfg.fmt.lower() in {"png"} else ".jpg" if cfg.fmt.lower() in {"jpg", "jpeg"} else ".webp"
         tmp_name = f"tmp_{a['index']:05d}_{pi}.{ext.lstrip('.')}"
         out_path = Path(out_dir) / tmp_name
         _save_image(work, out_path, ext.lstrip("."), cfg.quality)
-        out_paths.append(str(out_path))
+        out_paths.append(out_path)
     return out_paths
 
 
