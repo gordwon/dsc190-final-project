@@ -217,3 +217,67 @@ def rotate_90(img: np.ndarray, k: int) -> np.ndarray:
         return img.copy()
     # User-facing degrees are 0/90/180/270 clockwise; numpy rot90 is CCW.
     return np.rot90(img, k=-k).copy()
+
+
+def estimate_skew(gray_small: np.ndarray, max_angle: float = 5.0) -> float:
+    """Estimate small page skew using robust Hough line angles.
+
+    Uses median angle of near-horizontal/vertical long lines so diagonal art or
+    screentones do not dominate. Returns 0 when evidence is weak.
+    """
+    if gray_small.ndim != 2:
+        gray_small = _to_gray(gray_small)
+    h, w = gray_small.shape[:2]
+    blur = cv2.GaussianBlur(gray_small, (3, 3), 0)
+    edges = cv2.Canny(blur, 50, 150, apertureSize=3)
+    min_len = int(min(h, w) * 0.15)
+    lines = cv2.HoughLinesP(
+        edges,
+        1,
+        np.pi / 1800,
+        threshold=80,
+        minLineLength=max(20, min_len),
+        maxLineGap=10,
+    )
+    if lines is None:
+        return 0.0
+    angles: list[float] = []
+    for line in lines:
+        coords = line[0] if line.ndim == 2 else line
+        x1, y1, x2, y2 = [int(v) for v in coords]
+        dx = float(x2 - x1)
+        dy = float(y2 - y1)
+        length = (dx * dx + dy * dy) ** 0.5
+        if length < min_len:
+            continue
+        angle = float(np.degrees(np.arctan2(dy, dx)))
+        # Normalize to near horizontal or vertical.
+        while angle > 45:
+            angle -= 90
+        while angle < -45:
+            angle += 90
+        if abs(angle) <= max_angle:
+            angles.append(angle)
+    if len(angles) < 5:
+        return 0.0
+    med = float(np.median(angles))
+    if abs(med) < 0.1:
+        return 0.0
+    return med
+
+
+def rotate_keep_size(img: np.ndarray, angle: float, border_value: int | tuple[int, int, int] = 255) -> np.ndarray:
+    """Rotate image by small angle, filling exposed wedges with paper color."""
+    if abs(angle) < 1e-3:
+        return img.copy()
+    h, w = img.shape[:2]
+    center = (w / 2.0, h / 2.0)
+    m = cv2.getRotationMatrix2D(center, angle, 1.0)
+    return cv2.warpAffine(
+        img,
+        m,
+        (w, h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=border_value,
+    )
