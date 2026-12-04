@@ -1,0 +1,82 @@
+from __future__ import annotations
+
+import numpy as np
+import cv2
+
+from mangaprep.color import (
+    PageStats,
+    classify_page,
+    compute_profile,
+    flatten_background,
+    normalize,
+    normalize_bw,
+)
+
+
+def make_gradient_page(w: int = 300, h: int = 400) -> np.ndarray:
+    x = np.linspace(180, 240, w, dtype=np.uint8)
+    img = np.tile(x, (h, 1))
+    cv2.rectangle(img, (80, 100), (220, 120), 20, -1)
+    return img
+
+
+def make_halftone(size: int = 400) -> np.ndarray:
+    img = np.full((size, size), 240, dtype=np.uint8)
+    for y in range(0, size, 8):
+        for x in range(0, size, 8):
+            cv2.circle(img, (x + 4, y + 4), 2, 60, -1)
+    return img
+
+
+def test_flatten_background_reduces_gradient() -> None:
+    img = make_gradient_page()
+    before = np.std(img[20:60, :].mean(axis=0))
+    flat = flatten_background(img, 1.0)
+    after = np.std(flat[20:60, :].mean(axis=0))
+    assert after < before * 0.4
+
+
+def test_bw_normalization_preserves_screentone() -> None:
+    img = make_halftone()
+    profile = compute_profile([PageStats(245, 10, (245, 245, 245), "bw")])
+    out = normalize_bw(img, profile)
+    assert out.shape == img.shape
+    assert out.dtype == img.dtype
+    # Screentones should keep substantial local variation.
+    assert np.std(out) > np.std(img) * 0.85
+
+
+def test_classify_yellowed_bw_as_bw() -> None:
+    # Yellowed paper background + black text
+    img = np.zeros((200, 300, 3), dtype=np.uint8)
+    img[:] = (180, 235, 245)  # BGR yellowish
+    cv2.putText(img, "TEXT", (30, 120), cv2.FONT_HERSHEY_SIMPLEX, 2, (20, 20, 20), 4)
+    assert classify_page(img) == "bw"
+
+
+def test_classify_color_page() -> None:
+    img = np.full((200, 300, 3), 245, dtype=np.uint8)
+    cv2.rectangle(img, (20, 20), (140, 180), (30, 30, 220), -1)
+    cv2.rectangle(img, (160, 20), (280, 180), (220, 40, 40), -1)
+    assert classify_page(img) == "color"
+
+
+def test_volume_profile_makes_pages_similar() -> None:
+    dark = make_gradient_page()
+    dark = np.clip(dark.astype(np.int16) - 40, 0, 255).astype(np.uint8)
+    light = make_gradient_page()
+    profile = compute_profile([
+        PageStats(245, 10, (245, 245, 245), "bw"),
+        PageStats(200, 20, (245, 245, 245), "bw"),
+    ])
+    n_dark = normalize(dark, "bw", profile)
+    n_light = normalize(light, "bw", profile)
+    assert abs(float(np.median(n_dark)) - float(np.median(n_light))) < 15
+
+
+def test_normalize_output_shape_dtype() -> None:
+    img = make_gradient_page()
+    profile = compute_profile([PageStats(245, 10, (245, 245, 245), "bw")])
+    out = normalize(img, "auto", profile)
+    assert out.shape == img.shape
+    assert out.dtype == np.uint8

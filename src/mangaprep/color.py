@@ -1,0 +1,238 @@
+"""Tone normalization and page classification.
+
+The goal is to make paper/background consistent across a volume without
+destroying screentones or line art. Heavy operations use downscaled estimates.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+
+@dataclass(frozen=True)
+class PageStats:
+    paper_white: float
+    black_point: float
+    paper_rgb: tuple[float, float, float]
+    mode: str
+
+
+@dataclass(frozen=True)
+class VolumeProfile:
+    bw_paper_white: float
+    bw_black_point: float
+    color_paper_rgb: tuple[float, float, float]
+
+
+def _to_gray(img: np.ndarray) -> np.ndarray:
+    if img.ndim == 2:
+        return img
+    if img.shape[2] == 4:
+        img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+    return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+
+def estimate_background(gray_or_channel: np.ndarray, ksize: int | None = None) -> np.ndarray:
+    """Estimate smooth paper/background illumination.
+
+    Large morphological closing removes dark ink/screentones; blur smooths the
+    result. Computed on a downscaled copy then upsampled for speed.
+    """
+    g = gray_or_channel
+    if g.ndim != 2:
+        g = _to_gray(g)
+    h, w = g.shape[:2]
+    scale = 1.0
+    work = g
+    max_side = 800
+    if max(h, w) > max_side:
+        scale = max_side / max(h, w)
+        work = cv2.resize(g, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+    k = ksize or max(31, int(min(work.shape[:2]) * 0.03) | 1)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    bg = cv2.morphologyEx(work, cv2.MORPH_CLOSE, kernel)
+    bg = cv2.GaussianBlur(bg, (0, 0), sigmaX=k / 3, sigmaY=k / 3)
+    if scale != 1.0:
+        bg = cv2.resize(bg, (w, h), interpolation=cv2.INTER_CUBIC)
+    return np.clip(bg, 1, 255).astype(np.uint8)
+
+
+def flatten_background(img: np.ndarray, strength: float = 1.0) -> np.ndarray:
+    """Divide by estimated background to remove uneven lighting."""
+    if strength <= 0:
+        return img.copy()
+    if img.ndim == 2:
+        bg = estimate_background(img).astype(np.float32)
+        out = img.astype(np.float32) * (255.0 / bg)
+        out = np.clip(out, 0, 255).astype(np.uint8)
+        if strength >= 1:
+            return out
+        return cv2.addWeighted(out, strength, img, 1 - strength, 0)
+    chans = cv2.split(img)
+    flat_chans = []
+    for c in chans:
+        bg = estimate_background(c).astype(np.float32)
+        out = c.astype(np.float32) * (255.0 / bg)
+        flat_chans.append(np.clip(out, 0, 255).astype(np.uint8))
+    out = cv2.merge(flat_chans)
+    if strength >= 1:
+        return out
+    return cv2.addWeighted(out, strength, img, 1 - strength, 0)
+
+
+def classify_page(img: np.ndarray) -> str:
+    """Classify page as bw or color while ignoring yellowed paper.
+
+    Paper tint is neutralized by dividing by estimated paper RGB, then chroma
+    is measured on non-paper pixels. This keeps black text on yellowed paper
+    classified as B/W while detecting real colored ink.
+    """
+    if img.ndim == 2:
+        return "bw"
+    bgr = img[:, :, :3] if img.shape[2] == 4 else img
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    bright_thr = np.percentile(gray, 70)
+    paper_mask = gray >= bright_thr
+    if np.any(paper_mask):
+        paper = np.median(bgr[paper_mask].reshape(-1, 3), axis=0).astype(np.float32)
+    else:
+        paper = np.array([255.0, 255.0, 255.0], dtype=np.float32)
+    paper = np.clip(paper, 40.0, 255.0)
+    norm = np.clip(bgr.astype(np.float32) * (255.0 / paper.reshape(1, 1, 3)), 0, 255).astype(np.uint8)
+
+    lab = cv2.cvtColor(norm, cv2.COLOR_BGR2LAB).astype(np.float32)
+    l, a, b_ch = cv2.split(lab)
+    chroma = np.sqrt((a - 128.0) ** 2 + (b_ch - 128.0) ** 2)
+    ink_mask = l < np.percentile(l, 85)
+    if not np.any(ink_mask):
+        return "bw"
+    chroma_ink = chroma[ink_mask]
+    l_ink = l[ink_mask]
+    strong = chroma_ink > 16.0
+    # Dark neutral pixels can have small numerical chroma noise; require stronger
+    # signal for very dark pixels.
+    strong &= (l_ink > 40.0) | (chroma_ink > 28.0)
+    frac = float(np.mean(strong))
+    mean_chroma = float(np.mean(chroma_ink[strong])) if np.any(strong) else 0.0
+    return "color" if frac > 0.02 and mean_chroma > 10.0 else "bw"
+
+
+def compute_page_stats(img: np.ndarray) -> PageStats:
+    """Collect per-page stats used for volume-wide normalization."""
+    mode = classify_page(img)
+    gray = _to_gray(img)
+    flat = flatten_background(gray, 1.0)
+    paper_white = float(np.percentile(flat, 99.5))
+    black_point = float(np.percentile(flat, 0.5))
+    if img.ndim == 2:
+        paper_rgb = (paper_white, paper_white, paper_white)
+    else:
+        bgr = img[:, :, :3]
+        bright_thr = np.percentile(_to_gray(bgr), 70)
+        mask = _to_gray(bgr) >= bright_thr
+        if np.any(mask):
+            vals = bgr[mask].reshape(-1, 3)
+            med = np.median(vals, axis=0)
+            paper_rgb = (float(med[2]), float(med[1]), float(med[0]))
+        else:
+            paper_rgb = (255.0, 255.0, 255.0)
+    return PageStats(paper_white=paper_white, black_point=black_point, paper_rgb=paper_rgb, mode=mode)
+
+
+def compute_profile(stats_list: list[PageStats]) -> VolumeProfile:
+    """Aggregate page stats into robust volume medians."""
+    if not stats_list:
+        return VolumeProfile(245.0, 10.0, (245.0, 245.0, 245.0))
+    bw = [s for s in stats_list if s.mode == "bw"] or stats_list
+    color = [s for s in stats_list if s.mode == "color"] or stats_list
+    bw_paper = float(np.median([s.paper_white for s in bw]))
+    bw_black = float(np.median([s.black_point for s in bw]))
+    color_paper = tuple(float(np.median([s.paper_rgb[i] for s in color])) for i in range(3))
+    return VolumeProfile(bw_paper_white=bw_paper, bw_black_point=bw_black, color_paper_rgb=color_paper)  # type: ignore
+
+
+def _percentile_lut(src_black: float, src_white: float, dst_black: float, dst_white: float, gamma: float) -> np.ndarray:
+    xs = np.arange(256, dtype=np.float32)
+    if src_white <= src_black + 1:
+        src_white = src_black + 1
+    t = (xs - src_black) / (src_white - src_black)
+    t = np.clip(t, 0, 1)
+    if gamma and abs(gamma - 1.0) > 1e-3:
+        t = np.power(t, 1.0 / gamma)
+    ys = dst_black + t * (dst_white - dst_black)
+    return np.clip(ys, 0, 255).astype(np.uint8)
+
+
+def normalize_bw(
+    img: np.ndarray,
+    profile: VolumeProfile,
+    gamma: float = 1.0,
+    contrast: float = 1.0,
+    threshold: int | None = None,
+) -> np.ndarray:
+    """Normalize B/W page using flattening and percentile stretch.
+
+    No 1-bit thresholding unless explicitly requested; screentones are preserved
+    by conservative background flattening and smooth LUT remap.
+    """
+    gray = _to_gray(img)
+    flat = flatten_background(gray, 1.0)
+    src_black = float(np.percentile(flat, 0.5))
+    src_white = float(np.percentile(flat, 99.5))
+    dst_black = profile.bw_black_point * (1.0 / max(contrast, 1e-3))
+    dst_white = 255 - (255 - profile.bw_paper_white) * (1.0 / max(contrast, 1e-3))
+    lut = _percentile_lut(src_black, src_white, dst_black, dst_white, gamma)
+    out = cv2.LUT(flat, lut)
+    if threshold is not None:
+        t = int(np.clip(threshold, 0, 255))
+        _, out = cv2.threshold(out, t, 255, cv2.THRESH_BINARY)
+    return out
+
+
+def normalize_color(img: np.ndarray, profile: VolumeProfile) -> np.ndarray:
+    """Normalize color page: clamped gray-world WB + LAB L scaling."""
+    bgr = img[:, :, :3].copy() if img.shape[2] == 4 else img.copy()
+    flat = flatten_background(bgr, 0.7)
+    # Gray-world on bright paper-ish pixels.
+    gray = _to_gray(flat)
+    mask = gray >= np.percentile(gray, 60)
+    if np.any(mask):
+        means = flat[mask].reshape(-1, 3).mean(axis=0)
+        target = float(np.mean(means))
+        gains = np.clip(target / np.maximum(means, 1.0), 0.8, 1.25)
+        flat = np.clip(flat.astype(np.float32) * gains.reshape(1, 1, 3), 0, 255).astype(np.uint8)
+
+    lab = cv2.cvtColor(flat, cv2.COLOR_BGR2LAB).astype(np.float32)
+    l, a, b = cv2.split(lab)
+    src_white = float(np.percentile(l, 99.5))
+    src_black = float(np.percentile(l, 0.5))
+    dst_white = float(np.mean(profile.color_paper_rgb)) * (255.0 / 255.0)
+    dst_white = float(np.clip(dst_white, 200, 255))
+    if src_white <= src_black + 1:
+        src_white = src_black + 1
+    l = (l - src_black) / (src_white - src_black) * (dst_white - src_black) + src_black
+    l = np.clip(l, 0, 255)
+    out = cv2.merge([l, a, b]).astype(np.uint8)
+    return cv2.cvtColor(out, cv2.COLOR_LAB2BGR)
+
+
+def normalize(
+    img: np.ndarray,
+    mode: str,
+    profile: VolumeProfile,
+    *,
+    gamma: float = 1.0,
+    contrast: float = 1.0,
+    threshold: int | None = None,
+) -> np.ndarray:
+    """Dispatch normalization by mode."""
+    if mode == "auto":
+        mode = classify_page(img)
+    if mode == "bw":
+        return normalize_bw(img, profile, gamma=gamma, contrast=contrast, threshold=threshold)
+    if mode == "color":
+        return normalize_color(img, profile)
+    raise ValueError(f"Unknown mode: {mode}")
