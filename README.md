@@ -4,6 +4,10 @@ mangaprep cleans raw manga scans. It crops scanner margins, straightens skewed
 pages, evens out paper tone across a volume, and repackages the result as a
 folder, .cbz, or .pdf.
 
+It is tuned for flatbed and printer scanners (`--profile flatbed`, the
+default). Phone scans work with `--profile phone`. See
+[the docs](docs/index.md#scanning) for scanning tips.
+
 ## Usage
 
 Install from GitHub:

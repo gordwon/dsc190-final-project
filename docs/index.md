@@ -78,6 +78,17 @@ consensus crop statistics while still processing them.
 | `--dry-run` | Print plan/profile; write nothing. |
 | `--debug-vis` | Write before/after overlays and crop/gutter diagnostics. |
 
+## Scanning
+
+mangaprep is tuned for flatbed and printer scanners (`--profile flatbed`, the
+default). Scan with the lid closed. A white, gray, or black lid around the page
+is detected and trimmed, and small residual skew is corrected precisely.
+
+Phone scans are supported with `--profile phone`. It uses a wider safety inset
+and per-page crops, since framing varies between shots. Phone scanning apps
+usually straighten and crop already, so mangaprep leaves skew alone unless the
+evidence is strong.
+
 ## How It Works
 
 mangaprep uses a two-pass design. Pass 1 downscales each page (longest side
@@ -86,13 +97,25 @@ then aggregates a volume plan with robust medians. Pass 2 applies the plan at
 full resolution in deterministic order, optionally using a process pool with one
 image per worker.
 
-- **Deskew**: Canny edges + probabilistic Hough lines, median angle of long
-  near-axis lines, small-angle only.
+- **Page classification**: a page is color only if enough pixels keep strong
+  chroma after subtracting the local paper tint, so unevenly yellowed B&W pages
+  stay B&W.
+- **Deskew**: projection-profile search over near-axis edges. Rows and columns
+  must both align, so slanted panel dividers, italic logos, and striped covers
+  do not count as skew. The page is rotated only on strong evidence. A page
+  edge against the lid gives that evidence, and accuracy is within about 0.05°.
+- **Edge trimming**: removes a lid, bed, or table strip only when it is uniform
+  along the edge, differs from the page paper, and ends in a sharp, straight
+  step. Page margins, lettering near the edge, and spine shadows are kept.
+  Without a strip, only the `--edge-trim` safety inset is applied.
 - **Consensus crop**: per-page content boxes converted to normalized margins;
   median/trimmed stats with outlier clamping prevent bleed/shadow pages from
   shrinking the volume.
-- **Background flattening**: large morphological close + blur estimates paper
-  illumination; divide-remap preserves local detail.
+- **Background flattening**: tiled 90th-percentile paper estimate that rejects
+  ink-dominated tiles, applied as a luminance gain that never lifts dark ink.
+- **Tone**: B&W pages map paper to `--paper-white` and ink near 0 with a gentle
+  S-curve. Color pages white-balance from paper-like pixels only and work in
+  LAB, so saturated ink keeps its color.
 - **Screentone preservation**: no harsh binarization by default; optional
   `--threshold` is explicit.
 
