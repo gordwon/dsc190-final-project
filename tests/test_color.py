@@ -175,6 +175,26 @@ def test_color_preserves_red_and_neutralizes_paper() -> None:
     assert b_mean >= 120  # not strongly blue
 
 
+def test_color_paper_reaches_white_under_uneven_light() -> None:
+    # Dim yellowed paper with a lighting gradient; the 99th percentile sits
+    # well above the paper level, which used to leave paper gray.
+    light = 0.85 + 0.12 * (np.mgrid[0:300, 0:300][1] / 299.0)
+    img = np.zeros((300, 300, 3), dtype=np.float32)
+    img[:] = (190, 220, 232)
+    img *= light[..., None]
+    for x in range(0, 300, 60):
+        img[:, x:x + 20] = (60, 30, 225)
+    img[10:14, :] = 255  # specular glare line pushes the 99th percentile up
+    img = np.clip(img, 0, 255).astype(np.uint8)
+    profile = compute_profile([PageStats(245, 10, (245, 245, 245), "color")])
+    out = normalize(img, "color", profile)
+    for x0 in (30, 150, 270):
+        white = out[40:290, x0:x0 + 20]
+        rgb = [float(np.median(white[:, :, i])) for i in (2, 1, 0)]
+        assert min(rgb) >= 248, rgb
+        assert max(rgb) - min(rgb) <= 4, rgb
+
+
 def test_normalize_output_shape_dtype() -> None:
     img = make_gradient_page()
     profile = compute_profile([PageStats(245, 10, (245, 245, 245), "bw")])

@@ -332,7 +332,13 @@ def normalize_color(
     lab = cv2.cvtColor(bgr_f.astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float32)
     l, a, b = cv2.split(lab)
     chroma = np.sqrt((a - 128.0) ** 2 + (b - 128.0) ** 2)
-    src_white = float(np.percentile(l, 99.0))
+    # White point from paper-like pixels (bright, near-neutral after WB) so
+    # paper lands at paper_white; grain just above the level clips to white.
+    paper_like = (l >= np.percentile(l, 75)) & (chroma < 12.0)
+    if np.mean(paper_like) >= 0.03:
+        src_white = 0.97 * float(np.median(l[paper_like]))
+    else:
+        src_white = float(np.percentile(l, 99.0))
     dark_mask_l = l <= np.percentile(l, 5)
     low_chroma_dark = dark_mask_l & (chroma < 30)
     src_black = float(np.percentile(l[low_chroma_dark], 5)) if np.any(low_chroma_dark) else float(np.percentile(l, 0.3))
@@ -351,7 +357,9 @@ def normalize_color(
 
     # Neutral snap: only near-neutral pixels, after WB, to remove yellow tint.
     if whiten:
-        snap = np.clip(1.0 - (chroma - 8.0) / (12.0 - 8.0), 0.0, 1.0)
+        # Full snap below chroma 12, untouched above 25, smooth ramp between.
+        snap = np.clip((25.0 - chroma) / (25.0 - 12.0), 0.0, 1.0)
+        snap = snap * snap * (3.0 - 2.0 * snap)
         a = 128.0 + (a - 128.0) * (1.0 - snap)
         b = 128.0 + (b - 128.0) * (1.0 - snap)
 
