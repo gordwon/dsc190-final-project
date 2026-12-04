@@ -6,7 +6,13 @@ folder, .cbz, or .pdf.
 
 It is tuned for flatbed and printer scanners (`--profile flatbed`, the
 default). Phone scans work with `--profile phone`. See
-[the docs](docs/index.md#scanning) for scanning tips.
+[the docs](docs/index.md#scanning) for scanning tips, and the
+[tutorial](docs/tutorial.md) for a step-by-step walkthrough with real
+before/after examples.
+
+| Before | After |
+|---|---|
+| ![B&W page before](docs/img/bw_before.jpg) | ![B&W page after](docs/img/bw_after.jpg) |
 
 ## Usage
 

@@ -4,6 +4,8 @@ mangaprep cleans raw manga scans. Raw scans often have scanner beds, skew,
 uneven paper tone, and inconsistent page sizes; mangaprep automates cleanup and
 repackages the result as a folder, `.cbz`, or `.pdf`.
 
+**New here? Start with the [tutorial](tutorial.md).**
+
 Repository: <https://github.com/gordwon/dsc190-final-project>
 
 ## Install
@@ -119,11 +121,15 @@ image per worker.
 - **Screentone preservation**: no harsh binarization by default; optional
   `--threshold` is explicit.
 
-## Before / After (synthetic demo)
+## Before / After
+
+Real phone scans of an aged volume. See the [tutorial](tutorial.md) for more
+examples.
 
 | Before | After |
 |---|---|
-| ![Before](img/demo_before.png) | ![After](img/demo_after.png) |
+| ![B&W page before](img/bw_before.jpg) | ![B&W page after](img/bw_after.jpg) |
+| ![Cover before](img/cover_before.jpg) | ![Cover after](img/cover_after.jpg) |
 
 ## Limitations
 
