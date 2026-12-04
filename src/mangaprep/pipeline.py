@@ -324,7 +324,15 @@ def render_page(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict
                 work = work[y0:y1, x0:x1]
         # tone
         mode = a["mode"] if cfg.mode == "auto" else cfg.mode
-        work = normalize(work, mode, profile, gamma=cfg.gamma, contrast=1.0, threshold=cfg.threshold)
+        work = normalize(
+            work, mode, profile,
+            gamma=cfg.gamma,
+            contrast=getattr(cfg, "contrast", 1.15),
+            threshold=cfg.threshold,
+            paper_white=getattr(cfg, "paper_white", 255),
+            saturation=getattr(cfg, "saturation", 1.15),
+            whiten=getattr(cfg, "whiten", True),
+        )
         # resize
         work = _resize_keep(work, cfg.max_width, cfg.max_height)
         ext = ".png" if cfg.fmt.lower() in {"png"} else ".jpg" if cfg.fmt.lower() in {"jpg", "jpeg"} else ".webp"

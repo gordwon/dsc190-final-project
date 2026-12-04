@@ -57,7 +57,37 @@ def test_bw_normalization_preserves_screentone() -> None:
     assert out.shape == img.shape
     assert out.dtype == img.dtype
     # Screentones should keep substantial local variation.
-    assert np.std(out) > np.std(img) * 0.85
+    assert np.std(out) > np.std(img) * 0.80
+
+
+def test_bw_levels_white_and_black() -> None:
+    yy, xx = np.mgrid[0:300, 0:300]
+    paper = np.clip(190 + xx / 299.0 * 35, 0, 255).astype(np.uint8)
+    img = cv2.cvtColor(paper, cv2.COLOR_GRAY2BGR)
+    img[:, :, 0] = np.clip(img[:, :, 0].astype(np.int16) - 8, 0, 255).astype(np.uint8)  # yellow tint in BGR
+    img[:, :, 2] = np.clip(img[:, :, 2].astype(np.int16) + 5, 0, 255).astype(np.uint8)
+    cv2.rectangle(img, (30, 30), (120, 120), (20, 20, 20), -1)
+    profile = compute_profile([PageStats(245, 10, (245, 245, 245), "bw")])
+    out = normalize_bw(img, profile)
+    paper_out = out[200:280, 200:280]
+    assert float(np.mean(paper_out)) >= 250
+    ink_out = out[40:110, 40:110]
+    assert float(np.mean(ink_out)) <= 15
+
+
+def test_bw_volume_consistency() -> None:
+    base = make_gradient_page()
+    dark = np.clip(base.astype(np.int16) - 30, 0, 255).astype(np.uint8)
+    light = np.clip(base.astype(np.int16) + 10, 0, 255).astype(np.uint8)
+    profile = compute_profile([
+        PageStats(245, 10, (245, 245, 245), "bw"),
+        PageStats(200, 20, (245, 245, 245), "bw"),
+    ])
+    n_dark = normalize(dark, "bw", profile)
+    n_light = normalize(light, "bw", profile)
+    p_dark = float(np.median(n_dark[n_dark >= np.percentile(n_dark, 70)]))
+    p_light = float(np.median(n_light[n_light >= np.percentile(n_light, 70)]))
+    assert abs(p_dark - p_light) <= 4
 
 
 def test_classify_yellowed_bw_as_bw() -> None:

@@ -25,6 +25,7 @@ class VolumeProfile:
     bw_paper_white: float
     bw_black_point: float
     color_paper_rgb: tuple[float, float, float]
+    bw_black_median: float = 10.0
 
 
 def _to_gray(img: np.ndarray) -> np.ndarray:
@@ -220,13 +221,13 @@ def compute_page_stats(img: np.ndarray) -> PageStats:
 def compute_profile(stats_list: list[PageStats]) -> VolumeProfile:
     """Aggregate page stats into robust volume medians."""
     if not stats_list:
-        return VolumeProfile(245.0, 10.0, (245.0, 245.0, 245.0))
+        return VolumeProfile(245.0, 10.0, (245.0, 245.0, 245.0), 10.0)
     bw = [s for s in stats_list if s.mode == "bw"] or stats_list
     color = [s for s in stats_list if s.mode == "color"] or stats_list
     bw_paper = float(np.median([s.paper_white for s in bw]))
     bw_black = float(np.median([s.black_point for s in bw]))
     color_paper = tuple(float(np.median([s.paper_rgb[i] for s in color])) for i in range(3))
-    return VolumeProfile(bw_paper_white=bw_paper, bw_black_point=bw_black, color_paper_rgb=color_paper)  # type: ignore
+    return VolumeProfile(bw_paper_white=bw_paper, bw_black_point=bw_black, color_paper_rgb=color_paper, bw_black_median=bw_black)  # type: ignore
 
 
 def _percentile_lut(src_black: float, src_white: float, dst_black: float, dst_white: float, gamma: float) -> np.ndarray:
@@ -241,26 +242,51 @@ def _percentile_lut(src_black: float, src_white: float, dst_black: float, dst_wh
     return np.clip(ys, 0, 255).astype(np.uint8)
 
 
+def _apply_s_curve(x: np.ndarray, strength: float) -> np.ndarray:
+    """Gentle S-curve with toe for deeper shadows; x in [0,1]."""
+    if abs(strength - 1.0) < 1e-3:
+        y = x
+    else:
+        # Sigmoid-like contrast around midtone.
+        k = 1.0 + 2.5 * (strength - 1.0)
+        y = 1.0 / (1.0 + np.exp(-k * (x - 0.5)))
+        y0 = 1.0 / (1.0 + np.exp(-k * (0.0 - 0.5)))
+        y1 = 1.0 / (1.0 + np.exp(-k * (1.0 - 0.5)))
+        y = (y - y0) / (y1 - y0 + 1e-6)
+    # Toe: darken below ~25% so ink lands deeper.
+    toe = np.clip(x / 0.25, 0.0, 1.0)
+    toe = toe * toe
+    y = y * (0.55 + 0.45 * toe)
+    return np.clip(y, 0.0, 1.0)
+
+
 def normalize_bw(
     img: np.ndarray,
     profile: VolumeProfile,
     gamma: float = 1.0,
-    contrast: float = 1.0,
+    contrast: float = 1.15,
     threshold: int | None = None,
+    paper_white: int = 255,
 ) -> np.ndarray:
-    """Normalize B/W page using flattening and percentile stretch.
+    """Normalize B/W page: robust flatten, levels, gamma, gentle S-curve.
 
-    No 1-bit thresholding unless explicitly requested; screentones are preserved
-    by conservative background flattening and smooth LUT remap.
+    Paper is mapped near paper_white while ink/screentones are preserved.
+    No 1-bit thresholding unless explicitly requested.
     """
     gray = _to_gray(img)
-    flat = flatten_background(gray, 1.0)
-    src_black = float(np.percentile(flat, 0.5))
-    src_white = float(np.percentile(flat, 99.5))
-    dst_black = profile.bw_black_point * (1.0 / max(contrast, 1e-3))
-    dst_white = 255 - (255 - profile.bw_paper_white) * (1.0 / max(contrast, 1e-3))
-    lut = _percentile_lut(src_black, src_white, dst_black, dst_white, gamma)
-    out = cv2.LUT(flat, lut)
+    flat = flatten_background(gray, 1.0).astype(np.float32)
+    p = float(np.median(flat[flat >= np.percentile(flat, 70)]))
+    in_white = 0.93 * p
+    in_black = float(np.percentile(flat, 0.3))
+    vol_black = float(getattr(profile, "bw_black_median", profile.bw_black_point))
+    in_black = float(np.clip(in_black, vol_black - 15.0, vol_black + 15.0))
+    if in_white <= in_black + 1:
+        in_white = in_black + 1
+    x = np.clip((flat - in_black) / (in_white - in_black), 0.0, 1.0)
+    if gamma and abs(gamma - 1.0) > 1e-3:
+        x = np.power(x, 1.0 / max(gamma, 1e-3))
+    x = _apply_s_curve(x, contrast)
+    out = np.clip(x * float(paper_white), 0, 255).astype(np.uint8)
     if threshold is not None:
         t = int(np.clip(threshold, 0, 255))
         _, out = cv2.threshold(out, t, 255, cv2.THRESH_BINARY)
@@ -300,14 +326,17 @@ def normalize(
     profile: VolumeProfile,
     *,
     gamma: float = 1.0,
-    contrast: float = 1.0,
+    contrast: float = 1.15,
     threshold: int | None = None,
+    paper_white: int = 255,
+    saturation: float = 1.15,
+    whiten: bool = True,
 ) -> np.ndarray:
     """Dispatch normalization by mode."""
     if mode == "auto":
         mode = classify_page(img)
     if mode == "bw":
-        return normalize_bw(img, profile, gamma=gamma, contrast=contrast, threshold=threshold)
+        return normalize_bw(img, profile, gamma=gamma, contrast=contrast, threshold=threshold, paper_white=paper_white)
     if mode == "color":
-        return normalize_color(img, profile)
+        return normalize_color(img, profile, gamma=gamma, contrast=contrast, paper_white=paper_white, saturation=saturation, whiten=whiten)
     raise ValueError(f"Unknown mode: {mode}")
