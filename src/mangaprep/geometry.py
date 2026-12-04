@@ -281,3 +281,100 @@ def rotate_keep_size(img: np.ndarray, angle: float, border_value: int | tuple[in
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=border_value,
     )
+
+
+def is_spread(
+    img_small: np.ndarray,
+    *,
+    aspect_threshold: float = 1.2,
+    gutter_check: bool = True,
+    median_single_aspect: float | None = None,
+) -> bool:
+    """Detect two-page spread by aspect ratio, optionally confirmed by gutter."""
+    gray = _to_gray(img_small)
+    h, w = gray.shape[:2]
+    aspect = w / max(1, h)
+    ref = median_single_aspect if median_single_aspect else 0.707
+    landscape = aspect >= aspect_threshold and aspect >= ref * 1.25
+    if not landscape:
+        return False
+    if not gutter_check:
+        return True
+    gutter_score = _gutter_score(gray)
+    if gutter_score >= 0.0:
+        return True
+    return aspect >= aspect_threshold * 1.3
+
+
+def _gutter_profile(gray: np.ndarray) -> tuple[np.ndarray, int, int]:
+    h, w = gray.shape[:2]
+    center = w // 2
+    band = max(2, int(w * 0.15))
+    lo = max(0, center - band)
+    hi = min(w, center + band)
+    region = gray[:, lo:hi].astype(np.float32)
+    if region.size == 0:
+        return np.array([0.0]), center, center
+    col_mean = region.mean(axis=0)
+    # Smooth to avoid tiny noise peaks.
+    k = max(3, (len(col_mean) // 20) * 2 + 1)
+    col_smooth = cv2.GaussianBlur(col_mean.reshape(1, -1), (k, 1), 0).ravel()
+    norm = (col_smooth - col_smooth.min()) / (np.ptp(col_smooth) + 1e-6)
+    # Gutter can be bright seam or dark fold; use distance from local neighborhood.
+    bright = norm
+    dark = 1.0 - norm
+    edges = cv2.Canny(region.astype(np.uint8), 50, 150)
+    edge_density = edges.astype(np.float32).mean(axis=0)
+    edge_density = cv2.GaussianBlur(edge_density.reshape(1, -1), (k, 1), 0).ravel()
+    edge_density = (edge_density - edge_density.min()) / (np.ptp(edge_density) + 1e-6)
+    score = np.maximum(bright, dark) * 0.7 + (1.0 - edge_density) * 0.3
+    return score, lo, hi
+
+
+def _gutter_score(gray: np.ndarray) -> float:
+    score, _, _ = _gutter_profile(gray)
+    if score.size == 0:
+        return 0.0
+    mid = score[len(score) // 2 - max(1, len(score) // 10) : len(score) // 2 + max(1, len(score) // 10)]
+    return float(np.max(mid) - np.median(score))
+
+
+def find_gutter_x(img_small: np.ndarray) -> int:
+    """Locate gutter seam near horizontal center."""
+    gray = _to_gray(img_small)
+    h, w = gray.shape[:2]
+    center = w // 2
+    score, lo, hi = _gutter_profile(gray)
+    if score.size == 0:
+        return center
+    # Prefer center if score is flat/ambiguous.
+    idx = int(np.argmax(score))
+    best = float(score[idx])
+    med = float(np.median(score))
+    if best - med < 0.02:
+        return center
+    # pick peak closest to center among near-best peaks; prefer tightest cluster
+    near = np.where(score >= best - 0.1)[0]
+    if len(near):
+        xs = lo + near
+        # choose the point with highest score among those closest to center
+        dist = np.abs(xs - center)
+        min_dist = np.min(dist)
+        cand = near[dist == min_dist]
+        idx = int(cand[np.argmax(score[cand])])
+    return int(np.clip(lo + idx, lo, hi - 1))
+
+
+def split_spread(
+    img: np.ndarray, gutter_x: int, reading_order: str = "rtl"
+) -> tuple[np.ndarray, np.ndarray]:
+    """Split spread into two pages in reading order."""
+    h, w = img.shape[:2]
+    gx = int(np.clip(gutter_x, 1, w - 1))
+    left = img[:, :gx]
+    right = img[:, gx:]
+    if reading_order == "rtl":
+        return right.copy(), left.copy()
+    if reading_order == "ltr":
+        return left.copy(), right.copy()
+    raise ValueError(f"Unknown reading_order: {reading_order}")
