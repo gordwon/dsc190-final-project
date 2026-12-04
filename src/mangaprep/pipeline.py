@@ -452,8 +452,8 @@ def _print_dry_run(plan: Plan, cfg: Config) -> None:
     for a, c in zip(plan.pages, plan.consensus):
         spread = f"{'yes' if a.is_spread else 'no'}:{a.aspect:.2f}/{a.gutter_score:.2f}"
         pr = tuple(int(round(x)) for x in a.paper_rgb_before)
-        pred = (255,255,255) if a.mode=='bw' else pr
-        print(f"{a.index:4d} {a.source.name[:24]:<24} {a.width}x{a.height:>5} {a.mode:>5} {spread:>10} {a.skew:7.2f} {str(a.trim):>14} {str(pr)+'->'+str(pred):>20}")
+        pred = (cfg.paper_white, cfg.paper_white, cfg.paper_white) if a.mode=='bw' else pr
+        print(f"{a.index:4d} {a.source.name[:24]:<24} {a.width}x{a.height:>5} {a.mode:>5} {spread:>10} {a.skew:7.2f} {str(a.trim):>14} {str(pr)+'->'+str(pred):>20} bp={getattr(plan.profile,'bw_black_median',plan.profile.bw_black_point):.1f}")
     p = plan.profile
     print(f"profile bw_white={p.bw_paper_white:.1f} bw_black={p.bw_black_point:.1f} color_paper={tuple(round(x,1) for x in p.color_paper_rgb)}")
 
