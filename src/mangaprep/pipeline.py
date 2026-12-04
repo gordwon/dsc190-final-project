@@ -500,9 +500,28 @@ def _write_debug_vis(pages: list[Path], plan: Plan, cfg: Config, dbg_dir: Path) 
             pa = tuple(int(round(x)) for x in np.median(after_vis[mask].reshape(-1,3)[:, ::-1], axis=0)) if np.any(mask) else pr
         else:
             pa = pr
-        label = f"mode={mode} skew={a.skew:.2f} paper {pr}->{pa} trim={a.trim}"
-        cv2.putText(before_vis, label, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
-        cv2.putText(after_vis, "processed", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+        # Trim box: yellow if real strips were detected, orange if safety inset only.
+        tl, tt, tr, tb = a.trim
+        H, W = before_vis.shape[:2]
+        tcol = (0, 255, 255) if a.trim_detected else (0, 165, 255)
+        cv2.rectangle(before_vis, (tl, tt), (W - tr, H - tb), tcol, 2)
+        after_vis = after_vis.copy()
+        lines = [
+            f"mode={mode} skew={a.skew:.2f}",
+            f"paper {pr} -> {pa}",
+            f"trim l,t,r,b={a.trim} {'detected' if a.trim_detected else 'safety'}",
+        ]
+        scale = after_vis.shape[0] / 900.0  # panel is shown at 900 px tall
+        font, fs, th = cv2.FONT_HERSHEY_SIMPLEX, 0.6 * scale, max(1, int(round(1.5 * scale)))
+        widths = [cv2.getTextSize(t, font, fs, th)[0][0] for t in lines]
+        box_h = int((16 + 26 * len(lines)) * scale)
+        x1 = min(after_vis.shape[1], int(28 * scale) + max(widths))
+        # Dark backing box so the label reads over white paper and art.
+        roi = after_vis[:box_h, :x1]
+        roi[:] = (roi.astype(np.float32) * 0.35).astype(np.uint8)
+        for n, text in enumerate(lines):
+            y = int((30 + n * 26) * scale)
+            cv2.putText(after_vis, text, (int(14 * scale), y), font, fs, (255, 255, 255), th, cv2.LINE_AA)
         h = 900
         bw = int(before_vis.shape[1] * h / max(1, before_vis.shape[0]))
         aw = int(after_vis.shape[1] * h / max(1, after_vis.shape[0]))

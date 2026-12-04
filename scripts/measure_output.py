@@ -63,7 +63,11 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("dir", type=Path)
     args = parser.parse_args()
-    paths = sorted([p for p in args.dir.rglob("*") if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}])
+    paths = sorted(
+        p for p in args.dir.rglob("*")
+        if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
+        and "debug" not in p.relative_to(args.dir).parts  # debug-vis panels are not output
+    )
     if not paths:
         print("No images found")
         return
