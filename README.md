@@ -3,8 +3,8 @@
 mangaprep cleans raw manga scans. It finds each page on the scanner glass,
 straightens it, evens out paper tone across a volume, joins two-page spreads
 back into one image, trims dust jackets, and packages the result as a folder,
-.cbz, or .pdf. A built-in reader (`mangaprep-view`) lets you read the result in
-your browser.
+.cbz, or .pdf. A built-in viewer (`mangaprep-view`) lets you check the result
+in your browser.
 
 It is built for flatbed and printer scanners (`--profile flatbed`, the
 default). Small pages can sit anywhere on the glass, even sideways in a
@@ -152,34 +152,41 @@ and `--no-join 4-5` (force or block a join), `--join-parity even|odd|any`.
 PDFs of right-to-left books are marked right to left, so two-page views in PDF
 readers show spreads in the right order.
 
-## Read your volumes
+## Check your volumes
 
-`mangaprep-view` opens a manga reader in your browser for anything mangaprep
-writes: output folders, `.cbz` files and `.pdf` files, or a folder that holds
-many of them. It runs locally (nothing is uploaded) and needs no extra
-dependencies.
+`mangaprep-view` opens a plain viewer in your browser for checking how
+processed pages look. It reads anything mangaprep writes: output folders,
+`.cbz` files and `.pdf` files, or a folder that holds many of them. It runs
+locally (nothing is uploaded) and needs no extra dependencies.
 
 ```bash
 mangaprep-view library/                         # a whole library
-mangaprep raw/ -o volume01.cbz --cbz --view     # process, then read
+mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
 ```
 
-![Reading a two-page spread, right to left](docs/img/viewer_reader.jpg)
+![Every page of a volume as a thumbnail](docs/img/viewer_volume.jpg)
 
-- **Library and series pages** with covers, search, and a *Continue reading*
-  row. Volumes are grouped into series by name (`be-free-v01`, `be-free-v02.cbz`
-  → *Be Free*, volumes 1 and 2), with read progress per volume.
-- **Single page, double page, or long strip.** Right to left by default (flip
-  to left to right for western comics). In double layout the first page can
-  stand alone, and wide pages such as unsplit spreads or jackets get the whole
-  screen.
-- **Fit height, fit width, or original size.**
-- **Arrow keys, click or tap the page edges, swipe, or drag the slider**, all
-  following the reading direction. Press `G` for a page overview, `[` and `]`
-  to change volume, and `S` for settings. When a volume ends, the next one is
-  offered.
+- **Library:** every volume listed by file name, grouped into series by name
+  (`be-free-v01`, `be-free-v02.cbz` → *be free*), with page count and type.
+  The list is rescanned each time the page loads.
+- **Volume page:** every page as a numbered thumbnail, so a bad crop or a
+  missed page stands out. Click one to open it.
+- **Reader:** single page, double page, or strip (every page in one column
+  you scroll through). Right to left by default (switch to left to right for
+  western comics). In double layout the first page stands alone, and wide
+  pages such as unsplit spreads or jackets get the whole screen. Fit height,
+  fit width, or original size. Pages have a thin black edge so crops are easy
+  to judge.
 
-![Reader settings](docs/img/viewer_settings.jpg)
+![A joined two-page spread in the reader](docs/img/viewer_reader.jpg)
+
+| Key | Action |
+|---|---|
+| `←` `→`, or click a page edge | Turn the page (follows the reading direction) |
+| `Space` / `Shift+Space` | Scroll down / up; the *scroll* slider sets how far (10–100% of the screen) |
+| `Home` `End` | First / last page |
+| `M` `D` `W` | Cycle layout / direction / fit |
+| `Esc` | Back to the volume page |
 
 Options: `--port` (default 8190), `--no-browser`, `--host` (keep the default
 `127.0.0.1` unless you mean to share the library on your network). PDFs need
