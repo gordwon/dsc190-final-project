@@ -80,6 +80,40 @@ consensus crop statistics while still processing them.
 | `--workers INT` | Render workers; default `min(4,cpu_count)`. |
 | `--dry-run` | Print plan/profile; write nothing. |
 | `--debug-vis` | Write before/after overlays and crop/gutter diagnostics. |
+| `--view` | Open the result in the manga reader when done (see [Read your volumes](#read-your-volumes)). |
+
+## Read your volumes
+
+`mangaprep-view` opens a manga reader in your browser for anything mangaprep
+writes: output folders, `.cbz` files and `.pdf` files, or a folder that holds
+many of them. It runs locally (nothing is uploaded) and needs no extra
+dependencies.
+
+```bash
+mangaprep-view library/                         # a whole library
+mangaprep raw/ -o volume01.cbz --cbz --view     # process, then read
+```
+
+![Reading a two-page spread, right to left](img/viewer_reader.jpg)
+
+- **Library and series pages** with covers, search, and a *Continue reading*
+  row. Volumes are grouped into series by name (`be-free-v01`, `be-free-v02.cbz`
+  → *Be Free*, volumes 1 and 2), with read progress per volume.
+- **Single page, double page, or long strip.** Right to left by default (flip
+  to left to right for western comics). In double layout the first page can
+  stand alone, and wide pages such as unsplit spreads or jackets get the whole
+  screen.
+- **Fit height, fit width, or original size.**
+- **Arrow keys, click or tap the page edges, swipe, or drag the slider**, all
+  following the reading direction. Press `G` for a page overview, `[` and `]`
+  to change volume, and `S` for settings. When a volume ends, the next one is
+  offered.
+
+![Reader settings](img/viewer_settings.jpg)
+
+Options: `--port` (default 8190), `--no-browser`, `--host` (keep the default
+`127.0.0.1` unless you mean to share the library on your network). PDFs need
+the `pdf` extra.
 
 ## Scanning
 
