@@ -219,8 +219,12 @@ def write_cbz(images: list[Path], out_file: Path) -> Path:
     return out_file
 
 
-def write_pdf(images: list[Path], out_file: Path) -> Path:
-    """Package images into a PDF, normalizing modes unsupported by img2pdf."""
+def write_pdf(images: list[Path], out_file: Path, reading_order: str = "ltr") -> Path:
+    """Package images into a PDF, normalizing modes unsupported by img2pdf.
+
+    For right-to-left books the PDF asks viewers to read right to left
+    (ViewerPreferences /Direction /R2L), which two-page views honor.
+    """
     import img2pdf
     from PIL import Image
 
@@ -241,6 +245,8 @@ def write_pdf(images: list[Path], out_file: Path) -> Path:
                 temp_files.append(tmp)
                 normalized.append(str(tmp))
         pdf_bytes = img2pdf.convert(normalized)
+        if reading_order == "rtl":
+            pdf_bytes = _set_r2l(pdf_bytes)
         out_file.write_bytes(pdf_bytes)
         return out_file
     finally:
@@ -249,6 +255,21 @@ def write_pdf(images: list[Path], out_file: Path) -> Path:
                 tmp.unlink()
             except FileNotFoundError:
                 pass
+
+
+def _set_r2l(pdf_bytes: bytes) -> bytes:
+    """Mark a PDF as right-to-left. pikepdf ships with img2pdf."""
+    import io
+
+    import pikepdf
+
+    with pikepdf.open(io.BytesIO(pdf_bytes)) as pdf:
+        prefs = pdf.Root.get("/ViewerPreferences", pikepdf.Dictionary())
+        prefs["/Direction"] = pikepdf.Name("/R2L")
+        pdf.Root["/ViewerPreferences"] = prefs
+        buf = io.BytesIO()
+        pdf.save(buf)
+        return buf.getvalue()
 
 
 def write_output(images: list[Path], out: Path, *, as_cbz: bool, as_pdf: bool) -> list[Path]:

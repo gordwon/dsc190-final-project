@@ -7,6 +7,7 @@ process pool. One full-size image is held per worker.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
 import shutil
@@ -24,6 +25,8 @@ from tqdm import tqdm
 from .color import VolumeProfile, classify_page, compute_page_stats, compute_profile, normalize
 from .geometry import Box, PageFind, content_box, content_skew, downscale, estimate_skew, find_gutter_x, find_page, inscribed_box, is_spread, page_mask, rotate_90, rotate_keep_size, split_spread, trim_borders
 from .io_handler import InputError, open_input, write_cbz, write_folder, write_pdf
+from .jacket import find_white_paper, front_cover, paper_crop
+from .spreads import detect_spreads, edge_ink, join_pages, parse_pairs
 
 
 @dataclass
@@ -59,6 +62,13 @@ class Config:
     edge_trim: float | None = None
     rotate_page: list[str] = field(default_factory=list)
     page_detect: bool = True
+    jackets: list[str] = field(default_factory=list)  # jacket/cover scans, placed first
+    jacket_rotate: int | None = None  # default: same as rotate
+    cover: bool = True  # cut the front cover out of the first jacket and put it first
+    join_spreads: bool = False  # auto-join facing pages that bleed into the binding
+    join: list[str] = field(default_factory=list)  # forced joins, "4-5"
+    no_join: list[str] = field(default_factory=list)  # vetoes, "4-5" or "4"
+    join_parity: str = "even"  # facing pairs start on even (2-3, 4-5) or odd pages
 
 
 # Skew below this many degrees is not worth a resample.
@@ -84,6 +94,8 @@ class PageAnalysis:
     page_found: bool = False  # page located against the lid/bed
     skew_source: str = ""  # content, edge or "" (none)
     fill: tuple[int, int, int] | None = None  # deskew fill (lid color)
+    kind: str = "page"  # page | jacket
+    edge_ink: tuple[float, float] = (0.0, 0.0)  # ink along (left, right) edges of the crop
 
 
 @dataclass
@@ -91,6 +103,7 @@ class Plan:
     pages: list[PageAnalysis]
     profile: VolumeProfile
     consensus: list[Box]
+    joins: list[tuple[int, int]] = field(default_factory=list)  # page index pairs joined into spreads
 
 
 @dataclass
@@ -165,6 +178,15 @@ def _page_rotate_k(idx: int, name: str, patterns: list[str]) -> int:
     return 0
 
 
+def _rot_k(cfg: Config, idx: int, name: str, kind: str = "page") -> int:
+    """Quarter turns for one input: --rotate (or --jacket-rotate) plus --rotate-page."""
+    if kind == "jacket":
+        deg = cfg.rotate if cfg.jacket_rotate is None else cfg.jacket_rotate
+        return {0: 0, 90: 1, 180: 2, 270: 3}.get(int(deg) % 360, 0)
+    k = {0: 0, 90: 1, 180: 2, 270: 3}.get(int(cfg.rotate), 0)
+    return (k + _page_rotate_k(idx, name, cfg.rotate_page)) % 4
+
+
 def _gutter_score(gray: np.ndarray) -> float:
     h, w = gray.shape[:2]
     center = w // 2
@@ -179,15 +201,16 @@ def _gutter_score(gray: np.ndarray) -> float:
     return float(np.max(np.maximum(col, 1 - col)) - np.median(col))
 
 
-def _analyze_one(args: tuple[int, str, dict[str, Any]]) -> dict[str, Any]:
-    i, path_s, cfg_d = args
+def _analyze_one(args: tuple[int, str, dict[str, Any], str]) -> dict[str, Any]:
+    i, path_s, cfg_d, kind = args
     cfg = Config(**cfg_d)
     path = Path(path_s)
+    if kind == "jacket":
+        return _analyze_jacket(i, path, cfg)
     img = _load_image(path)
     h, w = img.shape[:2]
     # Orientation
-    rot_k = {0: 0, 90: 1, 180: 2, 270: 3}.get(int(cfg.rotate), 0)
-    rot_k = (rot_k + _page_rotate_k(i, path.name, cfg.rotate_page)) % 4
+    rot_k = _rot_k(cfg, i, path.name)
     if rot_k:
         img = rotate_90(img, rot_k)
         h, w = img.shape[:2]
@@ -237,7 +260,9 @@ def _analyze_one(args: tuple[int, str, dict[str, Any]]) -> dict[str, Any]:
     mode = classify_page(img) if cfg.mode == "auto" else cfg.mode
     stats = compute_page_stats(img)
     stats = dataclasses.replace(stats, mode=mode)
+    crop_gray = gray_crop[box_small.y0:box_small.y1, box_small.x0:box_small.x1]
     return {
+        "edge_ink": edge_ink(crop_gray) if crop_gray.size else (0.0, 0.0),
         "index": i,
         "source": str(path),
         "width": w,
@@ -324,6 +349,7 @@ def _analyze_found_page(
         if spread:
             gutter = box_full.x0 + int(round(find_gutter_x(crop_small) / dscale))
     return {
+        "edge_ink": edge_ink(cg) if cg.size else (0.0, 0.0),
         "index": i,
         "source": str(path),
         "width": w,
@@ -345,9 +371,102 @@ def _analyze_found_page(
     }
 
 
-def analyze(pages: list[Path], cfg: Config) -> Plan:
-    """Pass 1: analyze pages and build a volume plan."""
-    args = [(i + 1, str(p), dataclasses.asdict(cfg)) for i, p in enumerate(pages)]
+def _analyze_jacket(i: int, path: Path, cfg: Config) -> dict[str, Any]:
+    """A jacket or cover scan: always color, never split, never in the consensus.
+
+    A jacket is usually white paper on a white lid, which `find_page` can't
+    separate, so `find_white_paper` goes first; a jacket laid on a dark
+    sheet is found by `find_page` like any page.
+    """
+    img = _load_image(path)
+    rot_k = _rot_k(cfg, i, path.name, "jacket")
+    if rot_k:
+        img = rotate_90(img, rot_k)
+    h, w = img.shape[:2]
+    det, dscale = downscale(img, 2000)
+    max_angle = 5.0
+    paper = find_white_paper(det) if cfg.page_detect else None
+    if paper is None:
+        page = find_page(det) if cfg.page_detect else None
+        if page is not None:
+            r = _analyze_found_page(i, path, img, det, dscale, page, dataclasses.replace(cfg, split_spreads=False, mode="color"), max_angle)
+            return r | {"kind": "jacket", "mode": "color", "stats": r["stats"] | {"mode": "color"}}
+        # Nothing to find (already cropped): keep it whole.
+        stats = dataclasses.replace(compute_page_stats(img), mode="color")
+        return {
+            "index": i, "source": str(path), "width": w, "height": h, "mode": "color", "skew": 0.0,
+            "content": dataclasses.asdict(Box(0, 0, w, h)), "is_spread": False, "gutter_x": None,
+            "aspect": w / max(1, h), "gutter_score": 0.0, "stats": dataclasses.asdict(stats),
+            "trim": (0, 0, 0, 0), "trim_detected": False, "paper_rgb_before": stats.paper_rgb,
+            "kind": "jacket",
+        }
+    skew = paper.angle if cfg.deskew and abs(paper.angle) <= max_angle else 0.0
+    mask = paper.mask.astype(np.uint8) * 255
+    if abs(skew) >= ROT_EPS:
+        mask = rotate_keep_size(mask, skew, border_value=0)
+    pct = 0.004 if cfg.edge_trim is None else max(0.0, cfg.edge_trim) / 100.0
+    ib = paper_crop(mask > 127, inset_pct=pct)
+    box_full = Box(
+        int(np.ceil(ib.x0 / dscale)), int(np.ceil(ib.y0 / dscale)),
+        int(np.floor(ib.x1 / dscale)), int(np.floor(ib.y1 / dscale)),
+    ).clamp(w, h)
+    pb = paper.box
+    fb = Box(*(int(round(v / dscale)) for v in (pb.x0, pb.y0, pb.x1, pb.y1))).clamp(w, h)
+    sx, sy = int(fb.width * 0.02), int(fb.height * 0.02)
+    page_img = img[fb.y0 + sy:fb.y1 - sy, fb.x0 + sx:fb.x1 - sx]
+    stats = dataclasses.replace(compute_page_stats(page_img if page_img.size else img), mode="color")
+    return {
+        "index": i, "source": str(path), "width": w, "height": h, "mode": "color", "skew": skew,
+        "content": dataclasses.asdict(box_full), "is_spread": False, "gutter_x": None,
+        "aspect": box_full.width / max(1, box_full.height), "gutter_score": 0.0,
+        "stats": dataclasses.asdict(stats),
+        "trim": (box_full.x0, box_full.y0, w - box_full.x1, h - box_full.y1),
+        "trim_detected": True, "paper_rgb_before": stats.paper_rgb, "page_found": True,
+        "skew_source": "edge" if skew else "", "fill": (paper.lid, paper.lid, paper.lid),
+        "kind": "jacket",
+    }
+
+
+def _plan_joins(analyses: list[PageAnalysis], cfg: Config) -> list[tuple[int, int]]:
+    """Page pairs to join: forced --join pairs plus detected spreads, minus --no-join."""
+    pages = {a.index: a for a in analyses if a.kind == "page"}
+    vetoed_pairs: set[tuple[int, int]] = set()
+    vetoed_pages: set[int] = set()
+    for spec in cfg.no_join:
+        spec = spec.strip()
+        if spec.isdigit():
+            vetoed_pages.add(int(spec))
+        else:
+            vetoed_pairs.update(parse_pairs([spec]))
+    forced = parse_pairs(cfg.join)
+    candidates = list(forced)
+    if cfg.join_spreads:
+        # A page already split from a scanned spread is not half of another.
+        edges = {i: a.edge_ink for i, a in pages.items() if not a.is_spread}
+        candidates += detect_spreads(edges, cfg.reading_order, cfg.join_parity)
+    joins: list[tuple[int, int]] = []
+    used: set[int] = set()
+    for pair in candidates:
+        a, b = pair
+        if pair in joins or a in used or b in used:
+            continue
+        if pair not in forced and (pair in vetoed_pairs or a in vetoed_pages or b in vetoed_pages):
+            continue
+        if a not in pages or b not in pages or pages[a].is_spread or pages[b].is_spread:
+            continue
+        joins.append(pair)
+        used.update(pair)
+    return sorted(joins)
+
+
+def analyze(pages: list[Path], cfg: Config, jackets: list[Path] | None = None) -> Plan:
+    """Pass 1: analyze jackets and pages and build a volume plan.
+
+    Jackets come first in the plan and in the output, in the order given.
+    """
+    cfg_d = dataclasses.asdict(cfg)
+    args = [(i + 1, str(p), cfg_d, "jacket") for i, p in enumerate(jackets or [])]
+    args += [(i + 1, str(p), cfg_d, "page") for i, p in enumerate(pages)]
     if cfg.workers > 1 and len(args) > 1:
         with ProcessPoolExecutor(max_workers=cfg.workers) as ex:
             rows = list(ex.map(_analyze_one, args))
@@ -368,6 +487,8 @@ def analyze(pages: list[Path], cfg: Config) -> Plan:
             page_found=bool(r.get("page_found", False)),
             skew_source=str(r.get("skew_source", "")),
             fill=tuple(r["fill"]) if r.get("fill") is not None else None,
+            kind=str(r.get("kind", "page")),
+            edge_ink=tuple(r.get("edge_ink", (0.0, 0.0))),
         ))
         s = r["stats"]
         from .color import PageStats
@@ -384,7 +505,7 @@ def analyze(pages: list[Path], cfg: Config) -> Plan:
             sizes.append((a.width, a.height))
             included.append(False)
             continue
-        excluded = _is_excluded(a.index, a.source.name, cfg.exclude)
+        excluded = a.kind == "jacket" or _is_excluded(a.index, a.source.name, cfg.exclude)
         boxes.append(a.content)
         sizes.append((a.width, a.height))
         included.append(not excluded)
@@ -419,7 +540,7 @@ def analyze(pages: list[Path], cfg: Config) -> Plan:
         for i, a in enumerate(analyses):
             if a.page_found:
                 consensus[i] = a.content
-    return Plan(pages=analyses, profile=profile, consensus=consensus)
+    return Plan(pages=analyses, profile=profile, consensus=consensus, joins=_plan_joins(analyses, cfg))
 
 
 def _consensus_with_outlier_guard(boxes: list[Box], sizes: list[tuple[int, int]]) -> list[Box]:
@@ -477,15 +598,14 @@ def render_page(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict
     profile = VolumeProfile(**profile_d)
     path = Path(a["source"])
     img = _load_image(path)
-    rot_k = {0: 0, 90: 1, 180: 2, 270: 3}.get(int(cfg.rotate), 0)
-    rot_k = (rot_k + _page_rotate_k(int(a["index"]), path.name, cfg.rotate_page)) % 4
+    rot_k = _rot_k(cfg, int(a["index"]), path.name, a.get("kind", "page"))
     if rot_k:
         img = rotate_90(img, rot_k)
 
     out_paths: list[Path] = []
     for pi, work in enumerate(apply_geometry(img, a, consensus, cfg)):
         # tone
-        mode = a["mode"] if cfg.mode == "auto" else cfg.mode
+        mode = a["mode"] if cfg.mode == "auto" or a.get("kind") == "jacket" else cfg.mode
         work = normalize(
             work, mode, profile,
             gamma=cfg.gamma,
@@ -495,14 +615,71 @@ def render_page(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict
             saturation=getattr(cfg, "saturation", 1.15),
             whiten=getattr(cfg, "whiten", True),
         )
-        # resize
-        work = _resize_keep(work, cfg.max_width, cfg.max_height)
-        ext = ".png" if cfg.fmt.lower() in {"png"} else ".jpg" if cfg.fmt.lower() in {"jpg", "jpeg"} else ".webp"
-        tmp_name = f"tmp_{a['index']:05d}_{pi}.{ext.lstrip('.')}"
+        # Images that get joined or cut later stay lossless and full size
+        # here; `_finish` encodes them once at the end.
+        lossless = bool(a.get("lossless"))
+        if not lossless:
+            work = _resize_keep(work, cfg.max_width, cfg.max_height)
+        fmt = "png" if lossless else cfg.fmt.lower()
+        ext = ".png" if fmt == "png" else ".jpg" if fmt in {"jpg", "jpeg"} else ".webp"
+        tmp_name = f"tmp_{a.get('kind', 'page')}_{a['index']:05d}_{pi}{ext}"
         out_path = Path(out_dir) / tmp_name
         _save_image(work, out_path, ext.lstrip("."), cfg.quality)
         out_paths.append(out_path)
     return out_paths
+
+
+def _finish(img: np.ndarray, path: Path, cfg: Config, max_width: int | None) -> Path:
+    """Resize and encode a lossless intermediate in the output format."""
+    img = _resize_keep(img, max_width, cfg.max_height)
+    fmt = cfg.fmt.lower()
+    out = path.with_suffix(".png" if fmt == "png" else ".jpg" if fmt in {"jpg", "jpeg"} else ".webp")
+    if out != path:
+        path.unlink()
+    _save_image(img, out, fmt, cfg.quality)
+    return out
+
+
+def _assemble(plan: Plan, results: list[list[Path]], cfg: Config, render_dir: Path) -> list[Path]:
+    """Order outputs as cover, jackets, pages; join planned spreads; cut the cover."""
+    by_index = {a.index: (a, r) for a, r in zip(plan.pages, results) if a.kind == "page"}
+    jackets = [(a, r) for a, r in zip(plan.pages, results) if a.kind == "jacket"]
+    page_widths = [c.width for a, c in zip(plan.pages, plan.consensus) if a.kind == "page" and not a.is_spread]
+    joined_second = {b for _, b in plan.joins}
+    join_of = {a: b for a, b in plan.joins}
+
+    out: list[Path] = []
+    cover: Path | None = None
+    if jackets and cfg.cover:
+        a0, r0 = jackets[0]
+        img = _load_image(r0[0])
+        hint = None
+        if page_widths:
+            # Page width at the jacket's render scale (both were scanned at
+            # the same dpi; the jacket render is not resized).
+            box_w = next(c.width for a, c in zip(plan.pages, plan.consensus) if a is a0)
+            hint = int(np.median(page_widths) * img.shape[1] / max(1, box_w))
+        cut = front_cover(img, hint, cfg.reading_order)
+        if cut is not None:
+            cover = _finish(np.ascontiguousarray(cut), render_dir / "tmp_cover.png", cfg, cfg.max_width)
+        else:
+            print(f"note: no spine found on {a0.source.name}; no separate front cover")
+    wide = cfg.max_width * 2 if cfg.max_width else None  # jackets and spreads are landscape
+    for _, r in jackets:
+        out.extend(_finish(_load_image(p), p, cfg, wide) for p in r)
+    for idx in sorted(by_index):
+        if idx in joined_second:
+            continue
+        a, r = by_index[idx]
+        if idx in join_of:
+            first = _load_image(r[0])
+            second_path = by_index[join_of[idx]][1][0]
+            spread = join_pages(first, _load_image(second_path), cfg.reading_order)
+            second_path.unlink()
+            out.append(_finish(spread, r[0], cfg, wide))
+        else:
+            out.extend(r)
+    return ([cover] if cover else []) + out
 
 
 def run(cfg: Config) -> Result:
@@ -510,41 +687,55 @@ def run(cfg: Config) -> Result:
         raise InputError("--output is required unless --dry-run is set")
     if cfg.fmt.lower() == "jpeg":
         cfg.fmt = "jpg"
-    with open_input(cfg.input) as pages:
-        plan = analyze(pages, cfg)
+    if cfg.join_parity not in {"even", "odd", "any"}:
+        raise InputError("--join-parity must be even, odd, or any")
+    try:
+        parse_pairs(cfg.join)
+        parse_pairs([s for s in cfg.no_join if not s.strip().isdigit()])
+    except ValueError as exc:
+        raise InputError(str(exc)) from exc
+    with contextlib.ExitStack() as stack:
+        pages = stack.enter_context(open_input(cfg.input))
+        jackets: list[Path] = []
+        for j in cfg.jackets:
+            jackets.extend(stack.enter_context(open_input(j)))
+        inputs = jackets + list(pages)
+        plan = analyze(pages, cfg, jackets)
         if cfg.dry_run:
             _print_dry_run(plan, cfg)
             if cfg.debug_vis:
                 out_base = Path(cfg.output) if cfg.output else Path("mangaprep_debug")
-                _write_debug_vis(pages, plan, cfg, out_base / "debug")
+                _write_debug_vis(inputs, plan, cfg, out_base / "debug")
             return Result(outputs=[], plan=plan)
         out = Path(cfg.output)  # type: ignore[arg-type]
         if out.resolve() == Path(cfg.input).resolve():
             raise InputError("Output path must not be the input path")
         out_is_archive = cfg.cbz or cfg.pdf or out.suffix.lower() in {".cbz", ".pdf"}
+        in_joins = {i for pair in plan.joins for i in pair}
         with tempfile.TemporaryDirectory(prefix="mangaprep_out_") as td:
             render_dir = Path(td) / "pages"
             render_dir.mkdir()
             tasks = []
             for a, c in zip(plan.pages, plan.consensus):
-                tasks.append((dataclasses.asdict(cfg), dataclasses.asdict(a) | {"source": str(a.source)}, dataclasses.asdict(c), dataclasses.asdict(plan.profile), str(render_dir)))
+                lossless = (a.kind == "jacket") or (a.index in in_joins)
+                tasks.append((dataclasses.asdict(cfg), dataclasses.asdict(a) | {"source": str(a.source), "lossless": lossless}, dataclasses.asdict(c), dataclasses.asdict(plan.profile), str(render_dir)))
             if cfg.workers > 1 and len(tasks) > 1:
                 with ProcessPoolExecutor(max_workers=cfg.workers) as ex:
                     results = list(tqdm(ex.map(render_page, tasks), total=len(tasks), desc="render"))
             else:
                 results = [render_page(t) for t in tqdm(tasks, desc="render")]
+            results = [[Path(p) for p in group] for group in results]
+            flat = _assemble(plan, results, cfg, render_dir)
             # deterministic sequential rename
             seq_paths: list[Path] = []
-            flat = [Path(p) for group in results for p in group]
             for i, src in enumerate(flat, start=1):
-                ext = src.suffix.lower()
-                dst = render_dir / f"page_{i:04d}{ext}"
+                dst = render_dir / f"page_{i:04d}{src.suffix.lower()}"
                 src.rename(dst)
                 seq_paths.append(dst)
             outputs: list[Path] = []
             if cfg.debug_vis:
                 dbg_dir = (out.parent / "debug") if out_is_archive else (out / "debug")
-                _write_debug_vis(pages, plan, cfg, dbg_dir)
+                _write_debug_vis(inputs, plan, cfg, dbg_dir)
             if not out_is_archive:
                 outputs = write_folder(seq_paths, out)
             else:
@@ -553,7 +744,7 @@ def run(cfg: Config) -> Result:
                     outputs.append(write_cbz(seq_paths, cbz_path))
                 if cfg.pdf or out.suffix.lower() == ".pdf":
                     pdf_path = out if out.suffix.lower() == ".pdf" else out.with_suffix(".pdf")
-                    outputs.append(write_pdf(seq_paths, pdf_path))
+                    outputs.append(write_pdf(seq_paths, pdf_path, cfg.reading_order))
         return Result(outputs=outputs, plan=plan)
 
 
@@ -561,10 +752,15 @@ def _print_dry_run(plan: Plan, cfg: Config) -> None:
     print(f"{'idx':>4} {'name':<24} {'size':>10} {'mode':>5} {'spread':>10} {'skew':>7} {'src':>7} {'page':>4} {'trim(l,t,r,b)':>22} {'crop(wxh)':>10} {'paperRGB->pred':>20}")
     for a, c in zip(plan.pages, plan.consensus):
         spread = f"{'yes' if a.is_spread else 'no'}:{a.aspect:.2f}/{a.gutter_score:.2f}"
+        label = f"J{a.index}" if a.kind == "jacket" else str(a.index)
         pr = tuple(int(round(x)) for x in a.paper_rgb_before)
         pred = (cfg.paper_white, cfg.paper_white, cfg.paper_white) if a.mode=='bw' else pr
         crop = f"{c.width}x{c.height}"
-        print(f"{a.index:4d} {a.source.name[:24]:<24} {a.width}x{a.height:>5} {a.mode:>5} {spread:>10} {a.skew:7.2f} {a.skew_source or '-':>7} {'lid' if a.page_found else '-':>4} {str(a.trim):>22} {crop:>10} {str(pr)+'->'+str(pred):>20}")
+        print(f"{label:>4} {a.source.name[:24]:<24} {a.width}x{a.height:>5} {a.mode:>5} {spread:>10} {a.skew:7.2f} {a.skew_source or '-':>7} {'lid' if a.page_found else '-':>4} {str(a.trim):>22} {crop:>10} {str(pr)+'->'+str(pred):>20}")
+    if plan.joins:
+        print("spreads joined (pages): " + ", ".join(f"{x}-{y}" for x, y in plan.joins))
+    elif cfg.join_spreads:
+        print("spreads joined: none found")
     p = plan.profile
     print(f"profile bw_white={p.bw_paper_white:.1f} bw_black={p.bw_black_point:.1f} color_paper={tuple(round(x,1) for x in p.color_paper_rgb)}")
 
@@ -573,8 +769,7 @@ def _write_debug_vis(pages: list[Path], plan: Plan, cfg: Config, dbg_dir: Path) 
     dbg_dir.mkdir(parents=True, exist_ok=True)
     for src, a, c in zip(pages, plan.pages, plan.consensus):
         img = _load_image(src)
-        rot_k = {0: 0, 90: 1, 180: 2, 270: 3}.get(int(cfg.rotate), 0)
-        rot_k = (rot_k + _page_rotate_k(a.index, src.name, cfg.rotate_page)) % 4
+        rot_k = _rot_k(cfg, a.index, src.name, a.kind)
         if rot_k:
             img = rotate_90(img, rot_k)
         before = img.copy()
@@ -614,7 +809,7 @@ def _write_debug_vis(pages: list[Path], plan: Plan, cfg: Config, dbg_dir: Path) 
             work = np.hstack([parts[1][:hh], sep[:hh], parts[0][:hh]]) if cfg.reading_order == "rtl" else np.hstack([parts[0][:hh], sep[:hh], parts[1][:hh]])
         else:
             work = parts[0]
-        mode = a.mode if cfg.mode == "auto" else cfg.mode
+        mode = a.mode if cfg.mode == "auto" or a.kind == "jacket" else cfg.mode
         work = normalize(work, mode, plan.profile, gamma=cfg.gamma, contrast=cfg.contrast, threshold=cfg.threshold, paper_white=cfg.paper_white, saturation=cfg.saturation, whiten=cfg.whiten)
         after_vis = work if work.ndim == 3 else cv2.cvtColor(work, cv2.COLOR_GRAY2BGR)
         pr = tuple(int(round(x)) for x in a.paper_rgb_before)
@@ -653,4 +848,5 @@ def _write_debug_vis(pages: list[Path], plan: Plan, cfg: Config, dbg_dir: Path) 
         if side.shape[1] > 1600:
             s = 1600 / side.shape[1]
             side = cv2.resize(side, (1600, int(side.shape[0]*s)), interpolation=cv2.INTER_AREA)
-        cv2.imwrite(str(dbg_dir / f"debug_{a.index:04d}.jpg"), side)
+        name = f"debug_jacket_{a.index}.jpg" if a.kind == "jacket" else f"debug_{a.index:04d}.jpg"
+        cv2.imwrite(str(dbg_dir / name), side)
