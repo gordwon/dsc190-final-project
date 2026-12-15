@@ -14,7 +14,7 @@ before/after examples.
 
 ## Examples
 
-Real phone scans of an aged volume, processed with mangaprep.
+Real scans of aged volumes, processed with mangaprep.
 
 **B&W pages:** the yellowed paper becomes white, ink becomes deep black, and
 screentones are kept.
@@ -38,6 +38,21 @@ screentones are kept.
 |---|---|
 | ![Jacket scanned sideways](docs/img/jacket_before.jpg) | ![Jacket after rotation and cleanup](docs/img/jacket_after.jpg) |
 
+**Flatbed scan, page in a corner:** a small page laid sideways in the corner
+of a letter-size flatbed scan, with a white lid around it. mangaprep finds the
+page against the lid, turns it upright with `--rotate 270`, straightens it by
+its panel borders, and crops it tight. Paper color is measured from the page,
+not the lid, and the page is not mistaken for a two-page spread.
+
+| Before (as scanned) | After |
+|---|---|
+| ![Page sideways in the corner of a flatbed scan](docs/img/flatbed_before.jpg) | ![Same page found, upright, deskewed and cleaned](docs/img/flatbed_after.jpg) |
+
+The print on old pages is often slightly rotated relative to the paper, so the
+angle comes from the panel borders, which are what must look straight:
+
+![Panel border before and after deskew](docs/img/flatbed_deskew.jpg)
+
 **Two-page spread:** split at the gutter in right-to-left order with
 `--split-spreads`.
 
@@ -59,6 +74,12 @@ Run without adding to a project:
 
 ```bash
 uvx --from git+https://github.com/gordwon/dsc190-final-project.git mangaprep --help
+```
+
+Clean a flatbed volume where each page lies sideways in a corner of the glass:
+
+```bash
+mangaprep volume.pdf --rotate 270 --split-spreads -o volume_out
 ```
 
 Clean a raw B&W volume into a .cbz:

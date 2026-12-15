@@ -150,7 +150,7 @@ image per worker.
 
 ## Before / After
 
-Real phone scans of an aged volume. The [tutorial](tutorial.md) explains each
+Real scans of aged volumes. The [tutorial](tutorial.md) explains each
 step.
 
 **B&W pages:** the yellowed paper becomes white, ink becomes deep black, and
@@ -174,6 +174,21 @@ screentones are kept.
 | Before | After |
 |---|---|
 | ![Jacket scanned sideways](img/jacket_before.jpg) | ![Jacket after rotation and cleanup](img/jacket_after.jpg) |
+
+**Flatbed scan, page in a corner:** a small page laid sideways in the corner
+of a letter-size flatbed scan, with a white lid around it. mangaprep finds the
+page against the lid, turns it upright with `--rotate 270`, straightens it by
+its panel borders, and crops it tight. Paper color is measured from the page,
+not the lid, and the page is not mistaken for a two-page spread.
+
+| Before (as scanned) | After |
+|---|---|
+| ![Page sideways in the corner of a flatbed scan](img/flatbed_before.jpg) | ![Same page found, upright, deskewed and cleaned](img/flatbed_after.jpg) |
+
+The print on old pages is often slightly rotated relative to the paper, so the
+angle comes from the panel borders, which are what must look straight:
+
+![Panel border before and after deskew](img/flatbed_deskew.jpg)
 
 **Two-page spread:** split at the gutter in right-to-left order with
 `--split-spreads`.
