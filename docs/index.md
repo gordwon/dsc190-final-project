@@ -126,7 +126,7 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
   fit width, or original size. Pages have a thin black edge so crops are easy
   to judge.
 
-![A joined two-page spread in the reader](img/viewer_reader.jpg)
+![A joined two-page spread in the reader](img/viewer_spread.jpg)
 
 | Key | Action |
 |---|---|
