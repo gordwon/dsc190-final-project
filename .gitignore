@@ -4,4 +4,3 @@ __pycache__/
 *.egg-info/
 mangaprep_debug/
 scans/
-tools/fastscan/config.json
