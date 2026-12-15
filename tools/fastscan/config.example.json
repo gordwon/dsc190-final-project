@@ -1,0 +1,7 @@
+{
+  "host": "192.168.1.207",
+  "fallback_host": "HP48EA62197906.local",
+  "preset": "Photo - Color 600 dpi (~60s)",
+  "page_size": "Letter",
+  "save_dir": "//wsl.localhost/Ubuntu/home/titan/dsc190-final-project/scans/be-free/be-free-v01"
+}
