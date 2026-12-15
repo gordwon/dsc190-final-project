@@ -20,6 +20,7 @@ pdf = ["pymupdf"]
 
 [project.scripts]
 mangaprep = "mangaprep.cli:app"
+mangaprep-view = "mangaprep.viewer:app"
 
 [build-system]
 requires = ["hatchling"]

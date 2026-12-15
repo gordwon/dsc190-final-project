@@ -31,6 +31,7 @@ def main(
     reading_order: str = typer.Option("rtl", "--reading-order", help="rtl|ltr"),
     no_crop: bool = typer.Option(False, "--no-crop", help="Disable crop"),
     no_deskew: bool = typer.Option(False, "--no-deskew", help="Disable deskew"),
+    view: bool = typer.Option(False, "--view", help="Open the result in the manga reader when done"),
     page_detect: bool = typer.Option(True, "--page-detect/--no-page-detect", help="Find the page against a uniform lid/bed anywhere on the glass (default on)"),
     padding: int = typer.Option(0, "--padding", help="Crop padding in px"),
     rotate: int = typer.Option(0, "--rotate", help="Rotate 0|90|180|270 clockwise"),
@@ -109,10 +110,15 @@ def main(
         rotate_page=list(rotate_page or []),
     )
     try:
-        run(cfg)
+        result = run(cfg)
     except InputError as exc:
         typer.secho(str(exc), err=True, fg=typer.colors.RED)
         raise typer.Exit(code=1)
+    if view and not dry_run and result.outputs:
+        from .viewer import launch
+
+        archives = [p for p in result.outputs if p.suffix.lower() in {".cbz", ".pdf"}]
+        launch([archives[0]] if archives else [Path(cfg.output)])
 
 
 if __name__ == "__main__":

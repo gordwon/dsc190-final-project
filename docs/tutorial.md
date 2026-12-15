@@ -113,6 +113,18 @@ uv run mangaprep raw_volume/ -o volume01.cbz --cbz --split-spreads
 Use `--pdf` for a PDF, or give a folder name as the output for loose images.
 The input is never modified.
 
+Read it in the built-in reader (add `--view` to the command above to open it
+straight away):
+
+```bash
+uv run mangaprep-view volume01.cbz
+```
+
+![The reader's series page](img/viewer_series.jpg)
+
+It remembers where you stopped in each volume. Right to left is the default;
+press `S` for layout (single, double, long strip), direction and fit.
+
 ## 5. Fix common problems
 
 | Problem | Fix |
