@@ -54,6 +54,13 @@ def main(
     whiten: bool = typer.Option(True, "--whiten/--no-whiten", help="Neutralize near-neutral paper tint"),
     edge_trim: Optional[float] = typer.Option(None, "--edge-trim", help="Safety edge trim percent"),
     rotate_page: list[str] = typer.Option(None, "--rotate-page", help="Per-page rotation PAGE:DEG clockwise"),
+    jacket: list[str] = typer.Option(None, "--jacket", help="Dust jacket or cover scan (image or 1-page PDF), placed before the pages; repeat for more, outside first"),
+    jacket_rotate: Optional[int] = typer.Option(None, "--jacket-rotate", help="Rotate jackets 0|90|180|270 clockwise (default: same as --rotate)"),
+    cover: bool = typer.Option(True, "--cover/--no-cover", help="Cut the front cover out of the first jacket and put it first"),
+    join_spreads: bool = typer.Option(False, "--join-spreads/--no-join-spreads", help="Join two-page spreads scanned as separate pages into one image"),
+    join: list[str] = typer.Option(None, "--join", help="Always join these pages, e.g. 4-5"),
+    no_join: list[str] = typer.Option(None, "--no-join", help="Never join this pair (4-5) or page (4)"),
+    join_parity: str = typer.Option("even", "--join-parity", help="Facing pages start on even (2-3, 4-5) or odd pages, or any"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Analyze and print plan; write nothing"),
     debug_vis: bool = typer.Option(False, "--debug-vis", help="Write debug visualizations"),
     version: bool = typer.Option(False, "--version", callback=version_callback, is_eager=True, help="Show version"),
@@ -75,6 +82,11 @@ def main(
         raise typer.BadParameter("--format must be png, jpg, jpeg, or webp")
     if rotate not in {0, 90, 180, 270}:
         raise typer.BadParameter("--rotate must be 0, 90, 180, or 270")
+    if jacket_rotate is not None and jacket_rotate not in {0, 90, 180, 270}:
+        raise typer.BadParameter("--jacket-rotate must be 0, 90, 180, or 270")
+    join_parity_n = join_parity.lower()
+    if join_parity_n not in {"even", "odd", "any"}:
+        raise typer.BadParameter("--join-parity must be even, odd, or any")
 
     cfg = Config(
         input=src,
@@ -108,6 +120,13 @@ def main(
         whiten=whiten,
         edge_trim=edge_trim,
         rotate_page=list(rotate_page or []),
+        jackets=list(jacket or []),
+        jacket_rotate=jacket_rotate,
+        cover=cover,
+        join_spreads=join_spreads,
+        join=list(join or []),
+        no_join=list(no_join or []),
+        join_parity=join_parity_n,
     )
     try:
         result = run(cfg)
