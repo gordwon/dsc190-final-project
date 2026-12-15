@@ -219,6 +219,19 @@ def rotate_90(img: np.ndarray, k: int) -> np.ndarray:
     return np.rot90(img, k=-k).copy()
 
 
+def _taper(shape: tuple[int, int], frac: float = 0.25) -> np.ndarray:
+    """Separable Tukey window: flat center, raised-cosine falloff to 0."""
+    def tukey(n: int) -> np.ndarray:
+        w = np.ones(n, np.float32)
+        m = max(1, int(round(n * frac)))
+        ramp = 0.5 * (1 - np.cos(np.pi * (np.arange(m) + 0.5) / m))
+        w[:m] = ramp
+        w[n - m:] = ramp[::-1]
+        return w
+    h, w = shape
+    return np.outer(tukey(h), tukey(w))
+
+
 def _projection_scores(edges: np.ndarray, angle: float) -> tuple[float, float]:
     """Sharpness of row and column projections of `edges` rotated by angle."""
     h, w = edges.shape
@@ -229,7 +242,7 @@ def _projection_scores(edges: np.ndarray, angle: float) -> tuple[float, float]:
     return float(np.dot(rows, rows)), float(np.dot(cols, cols))
 
 
-def estimate_skew(gray_small: np.ndarray, max_angle: float = 5.0) -> float:
+def skew_evidence(gray_small: np.ndarray, max_angle: float = 5.0) -> float | None:
     """Estimate page skew in degrees by projection-profile search.
 
     Rotates the edge map through candidate angles and keeps the one whose row
@@ -237,8 +250,8 @@ def estimate_skew(gray_small: np.ndarray, max_angle: float = 5.0) -> float:
     columns all line up at once. Accurate to a few hundredths of a degree,
     which matters for flatbed scans where residual skew is usually 0.2-1 deg.
     The result is the correction: rotate_keep_size(img, result) straightens
-    the page. Returns 0 when evidence is weak or the best angle lies at the
-    search limit (true skew outside +/- max_angle).
+    the page. Returns None when evidence is weak or the best angle lies at
+    the search limit (true skew outside +/- max_angle).
     """
     if gray_small.ndim != 2:
         gray_small = _to_gray(gray_small)
@@ -258,7 +271,7 @@ def estimate_skew(gray_small: np.ndarray, max_angle: float = 5.0) -> float:
     off_axis = np.minimum(theta, 90.0 - theta)
     edges &= off_axis <= max_angle + 2.0
     if np.count_nonzero(edges) < 0.0005 * edges.size:
-        return 0.0
+        return None
     # Slight blur widens the alignment peak so the coarse grid cannot step
     # over it; padding keeps rotation from clipping edge mass (which would
     # bias every estimate toward 0).
@@ -274,7 +287,7 @@ def estimate_skew(gray_small: np.ndarray, max_angle: float = 5.0) -> float:
     rc = np.array([_projection_scores(edges, a) for a in coarse])
     norm = np.median(rc, axis=0)
     if np.any(norm <= 0):
-        return 0.0
+        return None
     scores = (rc[:, 0] / norm[0]) * (rc[:, 1] / norm[1])
     i = int(np.argmax(scores))
     # Gates below were calibrated on synthetic flatbed scans (page edge on a
@@ -283,16 +296,16 @@ def estimate_skew(gray_small: np.ndarray, max_angle: float = 5.0) -> float:
     # alone beats rotating it the wrong way.
     base = float(np.median(scores))
     if scores[i] / base < 1.3:
-        return 0.0
+        return None
     if abs(coarse[i]) > max_angle - coarse_step / 2:
-        return 0.0  # best at the limit: real skew is out of range
+        return None  # best at the limit: real skew is out of range
     # True alignment is a narrow spike; italic logos and broad diagonal art
     # give a wide hump. Compare the peak with the scores ~1 degree away at
     # 1000 px; shorter lines give proportionally wider peaks.
     k = int(round(min(3.0, 1000.0 / work_side) / coarse_step))
     side = [scores[j] for j in (i - k, i + k) if 0 <= j < len(scores)]
     if side and scores[i] / float(np.mean(side)) < 1.25:
-        return 0.0
+        return None
     # Each axis that carries signal must itself peak at the chosen angle. A
     # slanted panel divider can win the column axis, but at its angle the
     # row structure (panel borders, page edges) is misaligned.
@@ -302,12 +315,93 @@ def estimate_skew(gray_small: np.ndarray, max_angle: float = 5.0) -> float:
             continue  # no structure on this axis
         lo, hi = max(0, i - k), min(len(curve), i + k + 1)
         if curve[i] < 0.97 * float(curve[lo:hi].max()):
-            return 0.0
+            return None
     fine = np.arange(coarse[i] - coarse_step, coarse[i] + coarse_step + 1e-6, 0.02)
     frc = np.array([_projection_scores(edges, a) for a in fine])
     fscores = (frc[:, 0] / norm[0]) * (frc[:, 1] / norm[1])
     best = float(fine[int(np.argmax(fscores))])
-    return 0.0 if abs(best) < 0.05 else round(best, 2)
+    return round(best, 2)
+
+
+def estimate_skew(gray_small: np.ndarray, max_angle: float = 5.0) -> float:
+    """Skew correction in degrees, 0 when evidence is weak or below 0.05 deg.
+
+    The result is the correction: rotate_keep_size(img, result) straightens
+    the page. See skew_evidence for the method.
+    """
+    best = skew_evidence(gray_small, max_angle)
+    return 0.0 if best is None or abs(best) < 0.05 else best
+
+
+def content_skew(
+    gray: np.ndarray,
+    center: float = 0.0,
+    half_range: float = 1.2,
+    *,
+    min_prominence: float = 0.05,
+    min_drop: float = 0.1,
+) -> float | None:
+    """Skew of printed content (panel borders, text) inside a known page.
+
+    For use on the page interior once the paper has been found: `center` is
+    the paper-edge angle, and printed content is never rotated far from its
+    paper, so only `center +/- half_range` is searched. Within that window
+    rows (horizontal lines) and columns (vertical lines) are scored
+    separately, because pasted-up panels and balloon text often disagree by a
+    few tenths of a degree; an axis counts only with a clear, isolated peak.
+
+    The edge map is tapered toward its border. With a hard rectangular window
+    the projections of a uniformly textured page (screentone, paper grain)
+    have sharp sides only at exactly 0 deg, which makes a spurious peak there
+    and pulls real skew toward 0.
+    Returns the correction angle, or None without clear evidence.
+    """
+    if gray.ndim != 2:
+        gray = _to_gray(gray)
+    h, w = gray.shape[:2]
+    scale = min(1.0, 1000.0 / max(h, w))
+    if scale < 1.0:
+        gray = cv2.resize(gray, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+    blur = cv2.GaussianBlur(gray, (3, 3), 0)
+    edges = cv2.Canny(blur, 50, 150) > 0
+    gx = cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3)
+    theta = np.degrees(np.arctan2(gy, gx)) % 90.0
+    off_axis = np.minimum(theta, 90.0 - theta)
+    edges &= off_axis <= abs(center) + half_range + 2.0
+    if np.count_nonzero(edges) < 0.0005 * edges.size:
+        return None
+    em = cv2.GaussianBlur(edges.astype(np.float32), (0, 0), 1.5) * _taper(edges.shape)
+    reach = abs(center) + half_range + 1.0
+    pad = int(np.ceil(np.sin(np.radians(reach)) * max(em.shape) / 2.0)) + 2
+    em = cv2.copyMakeBorder(em, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+
+    step = 0.05
+    angles = np.arange(center - half_range, center + half_range + 1e-9, step)
+    rc = np.array([_projection_scores(em, a) for a in angles])
+    k = int(round(0.4 / step))
+    found: list[tuple[float, float]] = []  # (angle, strength)
+    for ax in (0, 1):
+        curve = rc[:, ax] / max(float(rc[:, ax].min()), 1e-9)
+        i = int(np.argmax(curve))
+        if i in (0, len(curve) - 1):
+            continue  # rising into the window edge: no peak inside
+        prom = float(curve[i] - 1.0)
+        side = max(float(curve[max(0, i - k)]), float(curve[min(len(curve) - 1, i + k)]))
+        drop = (float(curve[i]) - side) / max(prom, 1e-9)
+        if prom < min_prominence or drop < min_drop:
+            continue
+        fine = np.arange(angles[i] - step, angles[i] + step + 1e-9, 0.01)
+        fs = [_projection_scores(em, a)[ax] for a in fine]
+        found.append((float(fine[int(np.argmax(fs))]), prom * drop))
+    if not found:
+        return None
+    if len(found) == 2 and abs(found[0][0] - found[1][0]) <= 0.3:
+        wsum = found[0][1] + found[1][1]
+        return round((found[0][0] * found[0][1] + found[1][0] * found[1][1]) / wsum, 2)
+    # One clear axis, or two that disagree (pasted-up panels): trust the
+    # stronger, which is usually the horizontal panel borders.
+    return round(max(found, key=lambda t: t[1])[0], 2)
 
 
 def rotate_keep_size(img: np.ndarray, angle: float, border_value: int | tuple[int, int, int] = 255) -> np.ndarray:
@@ -507,19 +601,6 @@ def _edge_step(
     if core[-1] - core[0] > band + 0.015 * cols:
         return 0
     return int(core[-1])
-    # The page's own margin is the same color as its paper; a scanner lid,
-    # bed or table is not. Without this, a white margin in front of a
-    # full-width panel would be trimmed as if it were background.
-    if paper is not None and float(np.linalg.norm(ref - paper)) <= threshold:
-        return 0
-    for y in range(band, depth - 2 * band):
-        inner1 = np.median(med[y:y + band], axis=0)
-        inner2 = np.median(med[y + band:y + 2 * band], axis=0)
-        de1 = np.linalg.norm(outer - inner1, axis=1)
-        de2 = np.linalg.norm(outer - inner2, axis=1)
-        if np.mean((de1 > threshold) & (de2 > threshold)) >= min_frac:
-            return y
-    return 0
 
 
 def _corner_fill(lab: np.ndarray, corner: str) -> tuple[int, int] | None:
@@ -631,3 +712,263 @@ def trim_borders(
     top = min(max(safety_y, trims["top"]), h // 4)
     bottom = min(max(safety_y, trims["bottom"]), h // 4)
     return Trim(left=left, top=top, right=right, bottom=bottom, detected=detected)
+
+
+# ---------------------------------------------------------------------------
+# Page detection against a scanner lid or bed
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PageFind:
+    """A physical page found against a uniform background (lid, bed).
+
+    `box` is the page's bounding box in the coordinates of the image passed to
+    `find_page`. `edge_angle` is the skew correction measured from the page's
+    straight edges against the background (None when no edge was straight
+    enough), in the same convention as `estimate_skew`. `edge_sides` names
+    those edges.
+    """
+
+    box: Box
+    bg_bgr: tuple[int, int, int]
+    bg_lab: tuple[float, float, float]
+    edge_angle: float | None
+    edge_sides: tuple[str, ...]
+    tol: float = 8.0  # background color tolerance (dE) used for this scan
+
+
+def _lab_star(bgr: np.ndarray) -> np.ndarray:
+    """BGR uint8 -> float Lab with L in 0..100 and a/b centered on 0."""
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab[..., 0] *= 100.0 / 255.0
+    lab[..., 1:] -= 128.0
+    return lab
+
+
+def _as_bgr(img: np.ndarray) -> np.ndarray:
+    if img.ndim == 2:
+        return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    if img.shape[2] == 4:
+        return cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+    return img
+
+
+def background_mask(img_small: np.ndarray, bg_lab: tuple[float, float, float], tol: float = 8.0) -> np.ndarray:
+    """Pixels matching the background color that connect to the image border.
+
+    Only border-connected regions count, so white balloons or margins inside
+    the page are never mistaken for the lid.
+    """
+    lab = _lab_star(_as_bgr(img_small))
+    d = np.linalg.norm(lab - np.asarray(bg_lab, np.float32), axis=2)
+    bg = (d < tol).astype(np.uint8)
+    n, labels = cv2.connectedComponents(bg, connectivity=4)
+    if n <= 1:
+        return np.zeros(bg.shape, bool)
+    border = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
+    border = border[border > 0]
+    return np.isin(labels, border)
+
+
+def page_mask(img_small: np.ndarray, bg_lab: tuple[float, float, float], tol: float = 8.0) -> np.ndarray:
+    """Largest connected non-background region (the page), as a bool mask.
+
+    Dust specks and lint on the lid are separate small islands and are
+    dropped, so they never grow the crop.
+    """
+    bg = background_mask(img_small, bg_lab, tol)
+    fg = (~bg).astype(np.uint8)
+    fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
+    if n <= 1:
+        return np.zeros(fg.shape, bool)
+    i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    return labels == i
+
+
+def _robust_line(t: np.ndarray, s: np.ndarray) -> tuple[float, float, float] | None:
+    """Fit s = a*t + b rejecting outliers; returns (a, inlier_frac, resid)."""
+    if len(t) < 20:
+        return None
+    keep = np.ones(len(t), bool)
+    a = 0.0
+    r = np.zeros(len(t))
+    for _ in range(6):
+        if keep.sum() < 10:
+            return None
+        a, b = np.polyfit(t[keep], s[keep], 1)
+        r = s - (a * t + b)
+        keep = np.abs(r) < max(1.0, 2.5 * float(np.median(np.abs(r[keep]))))
+    return float(a), float(keep.mean()), float(np.std(r[keep]))
+
+
+def page_edge_angle(mask: np.ndarray, box: Box) -> tuple[float | None, tuple[str, ...]]:
+    """Skew correction from the page's straight edges in `mask`.
+
+    Each side of `box` is traced (first page pixel scanning inward). Samples
+    at the image border (page runs off the glass) or deep inside (a tear or
+    notch) are skipped; a side counts only if it is long, straight and mostly
+    inliers, so ragged torn edges do not vote.
+    """
+    h, w = mask.shape
+    votes: list[tuple[float, float]] = []
+    sides: list[str] = []
+    for side in ("top", "bottom", "left", "right"):
+        if side in ("top", "bottom"):
+            span = np.arange(box.x0 + box.width // 20, box.x1 - box.width // 20)
+            sub = mask[box.y0:box.y1, span]
+            if side == "bottom":
+                sub = sub[::-1]
+            has = sub.any(axis=0)
+            pos = np.argmax(sub, axis=0).astype(float)
+            at_border = (box.y0 == 0) if side == "top" else (box.y1 >= h)
+            depth_lim = 0.1 * box.height
+        else:
+            span = np.arange(box.y0 + box.height // 20, box.y1 - box.height // 20)
+            sub = mask[span, box.x0:box.x1]
+            if side == "right":
+                sub = sub[:, ::-1]
+            has = sub.any(axis=1)
+            pos = np.argmax(sub, axis=1).astype(float)
+            at_border = (box.x0 == 0) if side == "left" else (box.x1 >= w)
+            depth_lim = 0.1 * box.width
+        # Distance from the image edge to each sample: a page that runs off
+        # the glass has its samples on the border, which carry no angle.
+        ok = has & (pos < depth_lim)
+        if at_border:
+            ok &= pos > 0
+        t = span[ok].astype(float)
+        s = pos[ok]
+        if len(t) < 0.4 * len(span):
+            continue
+        fit = _robust_line(t, s)
+        if fit is None:
+            continue
+        a, frac, resid = fit
+        if frac < 0.7 or resid > 1.2:
+            continue
+        # Convert slope (inward depth per unit along the side) to a
+        # correction angle in cv2 convention (positive = rotate CCW).
+        ang = float(np.degrees(np.arctan(a)))
+        corr = {"top": ang, "bottom": -ang, "left": -ang, "right": ang}[side]
+        votes.append((corr, len(t) * frac / (resid + 0.3)))
+        sides.append(side)
+    if not votes:
+        return None, ()
+    v = np.array(votes)
+    return float(np.sum(v[:, 0] * v[:, 1]) / np.sum(v[:, 1])), tuple(sides)
+
+
+def find_page(
+    img_small: np.ndarray,
+    *,
+    min_area: float = 0.08,
+    max_area: float = 0.97,
+    tol: float = 8.0,
+) -> PageFind | None:
+    """Find a physical page against a uniform scanner lid or bed.
+
+    The background color is the most common color along the image border; it
+    must be uniform and near-neutral (white or gray lid, black bed) and cover
+    a fair share of the border. The page is then the largest region that is
+    not border-connected background, wherever it lies on the glass and however
+    little of it the page covers. Returns None when there is no clear lid
+    (already-cropped pages, phone shots on textured tables, white paper on a
+    white lid), so callers can fall back to content-based cropping.
+    """
+    bgr = _as_bgr(img_small)
+    h, w = bgr.shape[:2]
+    if h < 40 or w < 40:
+        return None
+    lab = _lab_star(bgr)
+    strip = max(2, int(round(min(h, w) * 0.01)))
+    border = np.concatenate([
+        lab[:strip].reshape(-1, 3), lab[-strip:].reshape(-1, 3),
+        lab[:, :strip].reshape(-1, 3), lab[:, -strip:].reshape(-1, 3),
+    ])
+    q = np.floor(border / np.array([4.0, 4.0, 4.0], np.float32)).astype(np.int32)
+    keys = (q[:, 0] + 64) * 1_000_000 + (q[:, 1] + 64) * 1000 + (q[:, 2] + 64)
+    uniq, counts = np.unique(keys, return_counts=True)
+    mode_key = uniq[int(np.argmax(counts))]
+    in_mode = keys == mode_key
+    # A lid is one flat color: neighbouring bins catch JPEG noise.
+    near = np.linalg.norm(border - np.median(border[in_mode], axis=0), axis=1) < tol
+    if near.mean() < 0.2:
+        return None
+    bg = np.median(border[near], axis=0)
+    chroma = float(np.hypot(bg[1], bg[2]))
+    if chroma > 6.0 or not (bg[0] >= 80.0 or bg[0] <= 25.0):
+        return None
+    if float(np.std(border[near][:, 0])) > 3.0:
+        return None
+    bg_lab = (float(bg[0]), float(bg[1]), float(bg[2]))
+    # Match the lid as tightly as its own noise allows: a clean lid is nearly
+    # constant, and bleached paper can sit within a few dE of it, so a loose
+    # tolerance lets the background leak into white areas of the page.
+    # The median is taken over border pixels near the lid color, which the
+    # lid dominates; paper touching the scan edge must not inflate it.
+    noise = float(np.median(np.linalg.norm(border[near] - bg, axis=1)))
+    tol = float(np.clip(1.5 + 4.0 * noise, 2.5, tol))
+
+    mask = page_mask(bgr, bg_lab, tol)
+    area = float(mask.mean())
+    if area < min_area:
+        return None
+    ys, xs = np.nonzero(mask)
+    box = Box(int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+    if box.width * box.height > max_area * w * h:
+        return None  # page fills the scan: leave thin strips to trim_borders
+    # The page's paper must differ from the background, else the "page" is
+    # just ink on paper that matches the lid.
+    pl = lab[mask]
+    bright = pl[pl[:, 0] >= np.percentile(pl[:, 0], 75)]
+    paper = np.median(bright, axis=0)
+    if float(np.linalg.norm(paper - bg)) < tol + 2.0:
+        return None
+    # On a real lid scan almost nothing inside the page matches the lid
+    # (measured <0.3%). White paper whose margin merely looks like a lid
+    # (an already-cropped page with a dark framed panel) is full of it.
+    d_in = np.linalg.norm(pl - bg, axis=1)
+    if float(np.mean(d_in < tol)) > 0.03:
+        return None
+    angle, sides = page_edge_angle(mask, box)
+    if not sides:
+        return None  # no straight edge against the background: not a lid
+    bg_bgr = tuple(int(v) for v in np.median(bgr.reshape(-1, 3)[
+        background_mask(bgr, bg_lab, tol).ravel()], axis=0))
+    return PageFind(box=box, bg_bgr=bg_bgr, bg_lab=bg_lab, edge_angle=angle, edge_sides=sides, tol=tol)  # type: ignore[arg-type]
+
+
+def inscribed_box(mask: np.ndarray, coverage: float = 0.97) -> Box:
+    """Largest-ish axis-aligned box inside a (nearly rectangular) mask.
+
+    Starts from the bounding box and shrinks whichever side is least covered
+    until every side is at least `coverage` inside the mask. Removes the
+    wedges a tilted page leaves after deskew while tolerating small notches
+    along a torn edge.
+    """
+    ys, xs = np.nonzero(mask)
+    if len(xs) == 0:
+        return Box(0, 0, 0, 0)
+    x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    m = mask.astype(np.float32)
+    while x1 - x0 > 2 and y1 - y0 > 2:
+        cov = {
+            "top": float(m[y0, x0:x1].mean()),
+            "bottom": float(m[y1 - 1, x0:x1].mean()),
+            "left": float(m[y0:y1, x0].mean()),
+            "right": float(m[y0:y1, x1 - 1].mean()),
+        }
+        side = min(cov, key=cov.get)  # type: ignore[arg-type]
+        if cov[side] >= coverage:
+            break
+        if side == "top":
+            y0 += 1
+        elif side == "bottom":
+            y1 -= 1
+        elif side == "left":
+            x0 += 1
+        else:
+            x1 -= 1
+    return Box(x0, y0, x1, y1)

@@ -5,7 +5,9 @@ pages, evens out paper tone across a volume, and repackages the result as a
 folder, .cbz, or .pdf.
 
 It is tuned for flatbed and printer scanners (`--profile flatbed`, the
-default). Phone scans work with `--profile phone`. See
+default). Small pages can sit anywhere on the glass, even in a corner: the
+page is found against the lid, straightened by its panel borders, and cropped
+tight. Phone scans work with `--profile phone`. See
 [the docs](docs/index.md#scanning) for scanning tips, and the
 [tutorial](docs/tutorial.md) for a step-by-step walkthrough with real
 before/after examples.
@@ -87,6 +89,7 @@ they do not affect consensus crop.
 
 Key options: `--paper-white` (target paper white), `--contrast` (B/W S-curve),
 `--saturation` (color chroma multiplier), `--whiten/--no-whiten` (neutral
-paper snap), `--edge-trim` (safety trim percent), `--rotate-page PAGE:DEG`
+paper snap), `--edge-trim` (safety trim percent), `--no-page-detect`
+(skip finding the page against the lid), `--rotate-page PAGE:DEG`
 (per-page clockwise rotation; e.g. a page whose text reads top-to-bottom was
 rotated 90° clockwise and needs `270`).

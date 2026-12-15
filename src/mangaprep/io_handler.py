@@ -70,7 +70,14 @@ def extract_pdf_images(pdf: Path, dest: Path) -> list[Path]:
     required for normal folder/cbz workflows.
     """
     try:
-        import fitz  # type: ignore
+        import pymupdf as fitz  # type: ignore
+    except ImportError:
+        try:
+            import fitz  # type: ignore  # PyMuPDF < 1.24
+        except Exception as exc:  # pragma: no cover - exercised via message
+            raise InputError(
+                "PDF input requires PyMuPDF. Install with: uv add 'mangaprep[pdf]'"
+            ) from exc
     except Exception as exc:  # pragma: no cover - exercised via message
         raise InputError(
             "PDF input requires PyMuPDF. Install with: uv add 'mangaprep[pdf]'"
@@ -99,6 +106,18 @@ def extract_pdf_images(pdf: Path, dest: Path) -> list[Path]:
             if best is None:
                 continue
             xref, pix = best
+            # Plain RGB/gray JPEGs are copied byte for byte: no generation
+            # loss, no decoder differences, and much faster than PNG.
+            if not pix.alpha and pix.n in (1, 3):
+                try:
+                    raw = doc.extract_image(xref)
+                except Exception:
+                    raw = None
+                if raw and raw.get("ext") in ("jpeg", "jpg") and not raw.get("smask"):
+                    out_path = dest / f"pdf_{page_num:04d}.jpg"
+                    out_path.write_bytes(raw["image"])
+                    out.append(out_path)
+                    continue
             # Normalize colorspace for stable image writing.
             if pix.n - pix.alpha > 3:
                 pix = fitz.Pixmap(fitz.csRGB, pix)

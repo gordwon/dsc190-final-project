@@ -60,6 +60,7 @@ consensus crop statistics while still processing them.
 | `--reading-order {rtl,ltr}` | Spread order; manga default `rtl`. |
 | `--no-crop` | Disable content crop. |
 | `--no-deskew` | Disable skew correction. |
+| `--page-detect/--no-page-detect` | Find the page against a uniform lid or bed anywhere on the glass; default on. |
 | `--padding INT` | Extra crop padding in full-res px. |
 | `--rotate {0,90,180,270}` | Explicit rotation before processing. |
 | `--rotate-page PAGE:DEG` | Per-page clockwise rotation; repeatable. A page whose text reads top-to-bottom was rotated 90° clockwise and needs `270`. |
@@ -86,6 +87,16 @@ mangaprep is tuned for flatbed and printer scanners (`--profile flatbed`, the
 default). Scan with the lid closed. A white, gray, or black lid around the page
 is detected and trimmed, and small residual skew is corrected precisely.
 
+Small pages can go anywhere on the glass. A page placed in a corner, covering
+well under half of the scan and even running off the glass on two sides, is
+found against the lid, deskewed, and cropped tight; paper color and spread
+detection are measured on the page, not the lid. For example, sideways pages
+in the corner of a letter-size scan:
+
+```bash
+mangaprep volume.pdf --rotate 270 --split-spreads -o volume_out
+```
+
 Phone scans are supported with `--profile phone`. It uses a wider safety inset
 and per-page crops, since framing varies between shots. Phone scanning apps
 usually straighten and crop already, so mangaprep leaves skew alone unless the
@@ -102,7 +113,23 @@ image per worker.
 - **Page classification**: a page is color only if enough pixels keep strong
   chroma after subtracting the local paper tint, so unevenly yellowed B&W pages
   stay B&W.
-- **Deskew**: projection-profile search over near-axis edges. Rows and columns
+- **Page detection**: the lid or bed is the most common flat, near-neutral
+  color along the scan border; its tolerance comes from its own noise, so
+  bleached paper is not mistaken for it. The page is the largest region not
+  connected to that background, so dust specks on the lid never grow the crop.
+  Pages without a clear lid (phone shots, already-cropped pages, white paper
+  on a white lid) fall back to the edge trimming below.
+- **Deskew**: for a found page, the order is find page -> deskew -> tight crop.
+  The printed content decides the angle, since panel borders are what must
+  look straight: rows and columns are scored separately within about a degree
+  of the paper-edge angle, on a tapered window so screentone and paper grain
+  do not pull the estimate toward 0. Pages without strong straight lines
+  (covers, title pages) use the paper edges against the lid. After rotation,
+  the crop is the largest box inside the page, so no lid wedge shows at any
+  edge; torn spine edges are tolerated. Old paste-ups are not perfectly square
+  (panels on one page can differ by a few tenths of a degree), so expect
+  about 0.1 deg of residual on such pages. Without a found page: projection-
+  profile search over near-axis edges. Rows and columns
   must both align, so slanted panel dividers, italic logos, and striped covers
   do not count as skew. The page is rotated only on strong evidence. A page
   edge against the lid gives that evidence, and accuracy is within about 0.05°.
