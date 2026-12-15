@@ -97,6 +97,13 @@ processed page on the right, with its settings printed at the top:
 - **orange box:** only the small safety inset was used
 - **blue line:** where a spread will be split
 
+On a flatbed scan where the page was found against the lid, the green box
+hugs the page and is drawn tilted, exactly as it will be cut from the scan
+after deskew. The label says `page found on lid`, the margins removed, and
+whether the skew came from the printed content or the paper edges:
+
+![Debug visualization of a page found against the lid](img/debug_flatbed.jpg)
+
 ## 4. Process the whole volume
 
 ```bash
@@ -114,6 +121,8 @@ The input is never modified.
 | Whole volume is sideways or upside down | `--rotate 90` / `180` / `270` |
 | A wide page shouldn't be split | `--no-split 3` |
 | A cover or insert throws off the crop | `--exclude 1` or `--exclude "cover*"` |
+| Flatbed: output is the whole sheet, page not found | Scan with the lid closed. White paper on a white lid cannot be told apart: lay a dark sheet behind the page instead. |
+| Flatbed: page detection picks the wrong region | `--no-page-detect` falls back to strip trimming and the volume crop |
 | Crop is too tight | `--padding 20` (adds pixels) or `--no-crop` |
 | Background strip still visible at an edge | raise `--edge-trim`, e.g. `--edge-trim 2` (percent) |
 | Paper too white or too gray | `--paper-white 245` |

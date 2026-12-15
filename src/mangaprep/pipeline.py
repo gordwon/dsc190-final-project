@@ -22,7 +22,7 @@ from PIL import Image
 from tqdm import tqdm
 
 from .color import VolumeProfile, classify_page, compute_page_stats, compute_profile, normalize
-from .geometry import Box, content_box, downscale, estimate_skew, find_gutter_x, is_spread, rotate_90, rotate_keep_size, split_spread, trim_borders
+from .geometry import Box, PageFind, content_box, content_skew, downscale, estimate_skew, find_gutter_x, find_page, inscribed_box, is_spread, page_mask, rotate_90, rotate_keep_size, split_spread, trim_borders
 from .io_handler import InputError, open_input, write_cbz, write_folder, write_pdf
 
 
@@ -58,6 +58,11 @@ class Config:
     whiten: bool = True
     edge_trim: float | None = None
     rotate_page: list[str] = field(default_factory=list)
+    page_detect: bool = True
+
+
+# Skew below this many degrees is not worth a resample.
+ROT_EPS = 0.03
 
 
 @dataclass
@@ -76,6 +81,9 @@ class PageAnalysis:
     trim: tuple[int, int, int, int] = (0, 0, 0, 0)
     trim_detected: bool = False
     paper_rgb_before: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    page_found: bool = False  # page located against the lid/bed
+    skew_source: str = ""  # content, edge or "" (none)
+    fill: tuple[int, int, int] | None = None  # deskew fill (lid color)
 
 
 @dataclass
@@ -183,6 +191,12 @@ def _analyze_one(args: tuple[int, str, dict[str, Any]]) -> dict[str, Any]:
     if rot_k:
         img = rotate_90(img, rot_k)
         h, w = img.shape[:2]
+    max_angle = 5.0 if cfg.profile_preset == "flatbed" else 8.0
+    if cfg.page_detect:
+        det, dscale = downscale(img, 2000)
+        page = find_page(det)
+        if page is not None:
+            return _analyze_found_page(i, path, img, det, dscale, page, cfg, max_angle)
     small, scale = downscale(img, 1400)
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
     aspect = w / max(1, h)
@@ -194,10 +208,10 @@ def _analyze_one(args: tuple[int, str, dict[str, Any]]) -> dict[str, Any]:
         if spread:
             gutter_full = find_gutter_x(small)
             gutter = int(round(gutter_full / scale))
-    skew = estimate_skew(gray, max_angle=5.0 if cfg.profile_preset == "flatbed" else 8.0) if cfg.deskew else 0.0
+    skew = estimate_skew(gray, max_angle=max_angle) if cfg.deskew else 0.0
     # For crop, estimate on deskewed small
     small_for_crop = small
-    if abs(skew) > 0.1:
+    if abs(skew) >= ROT_EPS:
         small_for_crop = rotate_keep_size(small, skew, border_value=255)
     trim = trim_borders(small_for_crop, skew_angle=skew, profile_preset=cfg.profile_preset, edge_trim_pct=cfg.edge_trim)
     gray_crop = cv2.cvtColor(small_for_crop, cv2.COLOR_BGR2GRAY) if small_for_crop.ndim == 3 else small_for_crop
@@ -239,6 +253,95 @@ def _analyze_one(args: tuple[int, str, dict[str, Any]]) -> dict[str, Any]:
         "trim": trim_full,
         "trim_detected": trim.detected,
         "paper_rgb_before": stats.paper_rgb,
+        "skew_source": "content" if skew else "",
+    }
+
+
+def _gray(img: np.ndarray) -> np.ndarray:
+    return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+
+
+def _page_skew(img: np.ndarray, fb: Box, page: PageFind, max_angle: float) -> tuple[float, str]:
+    """Skew correction for a page found against the lid.
+
+    Printed content (panel borders, text) decides, since that is what must
+    look straight; the paper's own edges are the fallback for pages without
+    strong straight lines (covers, title pages) and the starting point of the
+    search, so a page placed at a larger angle is still in range.
+    """
+    edge = page.edge_angle or 0.0
+    # Interior only: the paper edges are measured separately and would pull
+    # the content estimate toward the paper angle.
+    ix, iy = int(fb.width * 0.03), int(fb.height * 0.03)
+    region = img[fb.y0 + iy:fb.y1 - iy, fb.x0 + ix:fb.x1 - ix]
+    content = None
+    if region.size and min(region.shape[:2]) > 50:
+        content = content_skew(_gray(downscale(region, 1400)[0]), center=edge, half_range=1.2)
+    if content is not None and abs(content) <= max_angle:
+        return round(content, 2), "content"
+    if page.edge_angle is not None:
+        return round(edge, 2), "edge"
+    return 0.0, ""
+
+
+def _analyze_found_page(
+    i: int, path: Path, img: np.ndarray, det: np.ndarray, dscale: float,
+    page: PageFind, cfg: Config, max_angle: float,
+) -> dict[str, Any]:
+    """Analysis for a page located against the lid: find page -> deskew -> tight crop."""
+    h, w = img.shape[:2]
+    pb = page.box
+    fb = Box(*(int(round(v / dscale)) for v in (pb.x0, pb.y0, pb.x1, pb.y1))).clamp(w, h)
+    skew, source = _page_skew(img, fb, page, max_angle) if cfg.deskew else (0.0, "")
+    # Rotate the detection image with lid-colored fill, so rotation wedges and
+    # the tilted paper edges both read as background, then take the largest
+    # box that lies inside the page.
+    det_r = rotate_keep_size(det, skew, border_value=page.bg_bgr) if abs(skew) >= ROT_EPS else det
+    mask = page_mask(det_r, page.bg_lab, page.tol)
+    ib = inscribed_box(mask, coverage=0.97)
+    # Safety inset against the paper's edge shadow and torn fibres.
+    pct = 0.003 if cfg.edge_trim is None else max(0.0, cfg.edge_trim) / 100.0
+    inset = int(round(pct * min(ib.width, ib.height)))
+    ib = Box(ib.x0 + inset, ib.y0 + inset, ib.x1 - inset, ib.y1 - inset)
+    box_full = Box(
+        int(np.ceil(ib.x0 / dscale)), int(np.ceil(ib.y0 / dscale)),
+        int(np.floor(ib.x1 / dscale)), int(np.floor(ib.y1 / dscale)),
+    ).clamp(w, h)
+    # Tone and mode from the paper itself, never the lid.
+    sx, sy = int(fb.width * 0.02), int(fb.height * 0.02)
+    page_img = img[fb.y0 + sy:fb.y1 - sy, fb.x0 + sx:fb.x1 - sx]
+    if page_img.size == 0:
+        page_img = img
+    mode = classify_page(page_img) if cfg.mode == "auto" else cfg.mode
+    stats = dataclasses.replace(compute_page_stats(page_img), mode=mode)
+    # Spread detection on the cropped page, not the sheet.
+    crop_small = det_r[ib.y0:ib.y1, ib.x0:ib.x1]
+    cg = _gray(crop_small)
+    spread = False
+    gutter = None
+    if cfg.split_spreads and not _is_excluded(i, path.name, cfg.no_split) and crop_small.size:
+        spread = is_spread(crop_small, aspect_threshold=cfg.spread_threshold)
+        if spread:
+            gutter = box_full.x0 + int(round(find_gutter_x(crop_small) / dscale))
+    return {
+        "index": i,
+        "source": str(path),
+        "width": w,
+        "height": h,
+        "mode": mode,
+        "skew": skew,
+        "content": dataclasses.asdict(box_full),
+        "is_spread": spread,
+        "gutter_x": gutter,
+        "aspect": box_full.width / max(1, box_full.height),
+        "gutter_score": _gutter_score(cg) if cg.size else 0.0,
+        "stats": dataclasses.asdict(stats),
+        "trim": (box_full.x0, box_full.y0, w - box_full.x1, h - box_full.y1),
+        "trim_detected": True,
+        "paper_rgb_before": stats.paper_rgb,
+        "page_found": True,
+        "skew_source": source,
+        "fill": page.bg_bgr,
     }
 
 
@@ -262,6 +365,9 @@ def analyze(pages: list[Path], cfg: Config) -> Plan:
             trim=tuple(r.get("trim", (0,0,0,0))),
             trim_detected=bool(r.get("trim_detected", False)),
             paper_rgb_before=tuple(r.get("paper_rgb_before", (0.0,0.0,0.0))),
+            page_found=bool(r.get("page_found", False)),
+            skew_source=str(r.get("skew_source", "")),
+            fill=tuple(r["fill"]) if r.get("fill") is not None else None,
         ))
         s = r["stats"]
         from .color import PageStats
@@ -307,6 +413,12 @@ def analyze(pages: list[Path], cfg: Config) -> Plan:
         for i, a in enumerate(analyses):
             if a.trim_detected:
                 consensus[i] = a.content
+    # A page found against the lid has an exact box; where it sits on the
+    # glass varies per scan, so the volume consensus must not move it.
+    if cfg.crop:
+        for i, a in enumerate(analyses):
+            if a.page_found:
+                consensus[i] = a.content
     return Plan(pages=analyses, profile=profile, consensus=consensus)
 
 
@@ -330,6 +442,32 @@ def _resize_keep(img: np.ndarray, max_w: int | None, max_h: int | None) -> np.nd
     return cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
 
 
+def apply_geometry(img: np.ndarray, a: dict[str, Any], box: Box, cfg: Config) -> list[np.ndarray]:
+    """Deskew the whole oriented scan, crop to `box`, then split a spread.
+
+    `box` and `gutter_x` are in the deskewed full-resolution frame.
+    """
+    work = img
+    if cfg.deskew and abs(a["skew"]) >= ROT_EPS:
+        fill = a.get("fill")
+        if fill is None:
+            fill = 255
+            if work.ndim == 3:
+                fill = tuple(int(x) for x in np.median(work.reshape(-1, work.shape[2]), axis=0))
+        elif work.ndim == 2:
+            fill = int(round(float(np.mean(fill))))
+        work = rotate_keep_size(work, a["skew"], border_value=fill)
+    x0 = 0
+    if cfg.crop:
+        b = box.pad(cfg.padding, work.shape[1], work.shape[0])
+        if b.width > 0 and b.height > 0:
+            work = work[b.y0:b.y1, b.x0:b.x1]
+            x0 = b.x0
+    if a["is_spread"] and a["gutter_x"] is not None:
+        return list(split_spread(work, int(a["gutter_x"]) - x0, cfg.reading_order))
+    return [work]
+
+
 def render_page(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], str]) -> list[Path]:
     """Render one analyzed page at full resolution; top-level for process pool."""
     cfg_d, analysis_d, consensus_d, profile_d, out_dir = args
@@ -344,37 +482,8 @@ def render_page(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict
     if rot_k:
         img = rotate_90(img, rot_k)
 
-    # split
-    parts = [img]
-    if a["is_spread"] and a["gutter_x"] is not None:
-        parts = list(split_spread(img, int(a["gutter_x"]), cfg.reading_order))
-
     out_paths: list[Path] = []
-    for pi, part in enumerate(parts):
-        work = part
-        # deskew at full res
-        if cfg.deskew and abs(a["skew"]) > 0.1:
-            border = 255
-            if work.ndim == 3:
-                border = tuple(int(x) for x in np.median(work.reshape(-1, work.shape[2]), axis=0))
-            work = rotate_keep_size(work, a["skew"], border_value=border)
-        # crop
-        if cfg.crop:
-            # scale consensus from original oriented size to this part if split
-            if len(parts) == 2:
-                oh, ow = a["height"], a["width"]
-                gx = int(a["gutter_x"])
-                if cfg.reading_order == "rtl":
-                    part_box = Box(max(0, consensus.x0 - gx), consensus.y0, max(0, consensus.x1 - gx), consensus.y1) if pi == 0 else Box(consensus.x0, consensus.y0, min(gx, consensus.x1), consensus.y1)
-                else:
-                    part_box = Box(consensus.x0, consensus.y0, min(gx, consensus.x1), consensus.y1) if pi == 0 else Box(max(0, consensus.x0 - gx), consensus.y0, max(0, consensus.x1 - gx), consensus.y1)
-                part_box = part_box.clamp(ow - gx if (pi == 0 and cfg.reading_order == "rtl") or (pi == 1 and cfg.reading_order == "ltr") else gx, oh)
-            else:
-                part_box = consensus
-            part_box = part_box.pad(cfg.padding, work.shape[1], work.shape[0])
-            x0, y0, x1, y1 = part_box.clamp(work.shape[1], work.shape[0]).x0, part_box.y0, part_box.x1, part_box.y1
-            if x1 > x0 and y1 > y0:
-                work = work[y0:y1, x0:x1]
+    for pi, work in enumerate(apply_geometry(img, a, consensus, cfg)):
         # tone
         mode = a["mode"] if cfg.mode == "auto" else cfg.mode
         work = normalize(
@@ -449,12 +558,13 @@ def run(cfg: Config) -> Result:
 
 
 def _print_dry_run(plan: Plan, cfg: Config) -> None:
-    print(f"{'idx':>4} {'name':<24} {'size':>10} {'mode':>5} {'spread':>10} {'skew':>7} {'trim(l,t,r,b)':>14} {'paperRGB->pred':>20}")
+    print(f"{'idx':>4} {'name':<24} {'size':>10} {'mode':>5} {'spread':>10} {'skew':>7} {'src':>7} {'page':>4} {'trim(l,t,r,b)':>22} {'crop(wxh)':>10} {'paperRGB->pred':>20}")
     for a, c in zip(plan.pages, plan.consensus):
         spread = f"{'yes' if a.is_spread else 'no'}:{a.aspect:.2f}/{a.gutter_score:.2f}"
         pr = tuple(int(round(x)) for x in a.paper_rgb_before)
         pred = (cfg.paper_white, cfg.paper_white, cfg.paper_white) if a.mode=='bw' else pr
-        print(f"{a.index:4d} {a.source.name[:24]:<24} {a.width}x{a.height:>5} {a.mode:>5} {spread:>10} {a.skew:7.2f} {str(a.trim):>14} {str(pr)+'->'+str(pred):>20} bp={getattr(plan.profile,'bw_black_median',plan.profile.bw_black_point):.1f}")
+        crop = f"{c.width}x{c.height}"
+        print(f"{a.index:4d} {a.source.name[:24]:<24} {a.width}x{a.height:>5} {a.mode:>5} {spread:>10} {a.skew:7.2f} {a.skew_source or '-':>7} {'lid' if a.page_found else '-':>4} {str(a.trim):>22} {crop:>10} {str(pr)+'->'+str(pred):>20}")
     p = plan.profile
     print(f"profile bw_white={p.bw_paper_white:.1f} bw_black={p.bw_black_point:.1f} color_paper={tuple(round(x,1) for x in p.color_paper_rgb)}")
 
@@ -472,23 +582,38 @@ def _write_debug_vis(pages: list[Path], plan: Plan, cfg: Config, dbg_dir: Path) 
             before_vis = cv2.cvtColor(before, cv2.COLOR_GRAY2BGR)
         else:
             before_vis = before[:, :, :3].copy() if before.shape[2] == 4 else before.copy()
-        cv2.rectangle(before_vis, (c.x0, c.y0), (c.x1, c.y1), (0, 255, 0), 3)
-        ac = a.content
-        cv2.rectangle(before_vis, (ac.x0, ac.y0), (ac.x1, ac.y1), (0, 0, 255), 2)
-        if a.is_spread and a.gutter_x is not None:
-            cv2.line(before_vis, (a.gutter_x, 0), (a.gutter_x, before_vis.shape[0]), (255, 0, 0), 2)
+        H, W = before_vis.shape[:2]
+        # Boxes live in the deskewed frame; map their corners back onto the
+        # original scan so the overlay shows exactly what is kept.
+        skew = a.skew if cfg.deskew and abs(a.skew) >= ROT_EPS else 0.0
+        inv = cv2.invertAffineTransform(cv2.getRotationMatrix2D((W / 2.0, H / 2.0), skew, 1.0))
 
-        # processed right panel
-        work = before.copy()
-        if cfg.deskew and abs(a.skew) > 0.1:
-            border = 255
-            if work.ndim == 3:
-                border = tuple(int(x) for x in np.median(work.reshape(-1, work.shape[2]), axis=0))
-            work = rotate_keep_size(work, a.skew, border_value=border)
-        if cfg.crop:
-            x0, y0, x1, y1 = c.clamp(work.shape[1], work.shape[0]).x0, c.y0, c.x1, c.y1
-            if x1 > x0 and y1 > y0:
-                work = work[y0:y1, x0:x1]
+        def back(pts: list[tuple[float, float]]) -> np.ndarray:
+            arr = np.hstack([np.array(pts, np.float64), np.ones((len(pts), 1))]) @ inv.T
+            return np.round(arr).astype(np.int32).reshape(-1, 1, 2)
+
+        def quad(b: Box) -> np.ndarray:
+            return back([(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)])
+
+        lw = max(3, int(round(max(H, W) / 600)))
+        if not a.page_found:
+            # Trim box: yellow if real strips were detected, orange if safety inset only.
+            tl, tt, tr, tb = a.trim
+            tcol = (0, 255, 255) if a.trim_detected else (0, 165, 255)
+            cv2.rectangle(before_vis, (tl, tt), (W - tr, H - tb), tcol, lw)
+            cv2.polylines(before_vis, [quad(a.content)], True, (0, 0, 255), lw)
+        cv2.polylines(before_vis, [quad(c)], True, (0, 255, 0), lw + 1)
+        if a.is_spread and a.gutter_x is not None:
+            cv2.polylines(before_vis, [back([(a.gutter_x, c.y0), (a.gutter_x, c.y1)])], False, (255, 0, 0), lw)
+
+        # processed right panel: same geometry as the render
+        parts = apply_geometry(before, dataclasses.asdict(a), c, cfg)
+        if len(parts) == 2:
+            sep = np.full((parts[0].shape[0], max(8, parts[0].shape[1] // 60)) + parts[0].shape[2:], 128, parts[0].dtype)
+            hh = min(p.shape[0] for p in parts)
+            work = np.hstack([parts[1][:hh], sep[:hh], parts[0][:hh]]) if cfg.reading_order == "rtl" else np.hstack([parts[0][:hh], sep[:hh], parts[1][:hh]])
+        else:
+            work = parts[0]
         mode = a.mode if cfg.mode == "auto" else cfg.mode
         work = normalize(work, mode, plan.profile, gamma=cfg.gamma, contrast=cfg.contrast, threshold=cfg.threshold, paper_white=cfg.paper_white, saturation=cfg.saturation, whiten=cfg.whiten)
         after_vis = work if work.ndim == 3 else cv2.cvtColor(work, cv2.COLOR_GRAY2BGR)
@@ -500,16 +625,12 @@ def _write_debug_vis(pages: list[Path], plan: Plan, cfg: Config, dbg_dir: Path) 
             pa = tuple(int(round(x)) for x in np.median(after_vis[mask].reshape(-1,3)[:, ::-1], axis=0)) if np.any(mask) else pr
         else:
             pa = pr
-        # Trim box: yellow if real strips were detected, orange if safety inset only.
-        tl, tt, tr, tb = a.trim
-        H, W = before_vis.shape[:2]
-        tcol = (0, 255, 255) if a.trim_detected else (0, 165, 255)
-        cv2.rectangle(before_vis, (tl, tt), (W - tr, H - tb), tcol, 2)
         after_vis = after_vis.copy()
         lines = [
-            f"mode={mode} skew={a.skew:.2f}",
+            f"mode={mode} skew={a.skew:.2f} ({a.skew_source or 'none'})",
             f"paper {pr} -> {pa}",
-            f"trim l,t,r,b={a.trim} {'detected' if a.trim_detected else 'safety'}",
+            f"page found on lid, margins l,t,r,b={a.trim}" if a.page_found
+            else f"trim l,t,r,b={a.trim} {'detected' if a.trim_detected else 'safety'}",
         ]
         scale = after_vis.shape[0] / 900.0  # panel is shown at 900 px tall
         font, fs, th = cv2.FONT_HERSHEY_SIMPLEX, 0.6 * scale, max(1, int(round(1.5 * scale)))
