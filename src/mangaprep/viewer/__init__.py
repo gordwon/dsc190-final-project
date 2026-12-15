@@ -12,7 +12,7 @@ import typer
 from .library import Library
 from .server import serve
 
-__all__ = ["Library", "serve", "launch", "app"]
+__all__ = ["Library", "serve", "launch", "app", "default_roots"]
 
 app = typer.Typer(add_completion=False, help="Read mangaprep output in your browser.")
 
@@ -50,13 +50,20 @@ def launch(roots: list[Path], host: str = "127.0.0.1", port: int = 8190, open_br
         httpd.server_close()
 
 
+def default_roots() -> list[Path]:
+    """What to open when no path is given: ./scans if it exists, else the current folder."""
+    scans = Path("scans")
+    return [scans] if scans.is_dir() else [Path(".")]
+
+
 @app.command()
 def main(
     paths: Optional[List[Path]] = typer.Argument(
-        None, help="Library folders, volume folders, .cbz/.zip or .pdf files (default: current folder)"),
+        None, help="Library folders, volume folders, .cbz/.zip or .pdf files "
+                   "(default: ./scans if it exists, else the current folder)"),
     port: int = typer.Option(8190, "--port", "-p", help="Port (next free one is used if taken; 0 = any)"),
     host: str = typer.Option("127.0.0.1", "--host", help="Interface to bind; keep the default for local use"),
     no_browser: bool = typer.Option(False, "--no-browser", help="Do not open a browser tab"),
 ) -> None:
     """Open a manga reader for mangaprep output (folders, .cbz, .pdf)."""
-    launch(list(paths or [Path(".")]), host=host, port=port, open_browser=not no_browser)
+    launch(list(paths) if paths else default_roots(), host=host, port=port, open_browser=not no_browser)
