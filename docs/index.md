@@ -1,8 +1,12 @@
 # mangaprep
 
 mangaprep cleans raw manga scans. Raw scans often have scanner beds, skew,
-uneven paper tone, and inconsistent page sizes; mangaprep automates cleanup and
-repackages the result as a folder, `.cbz`, or `.pdf`.
+uneven paper tone, and inconsistent page sizes; mangaprep automates cleanup,
+joins two-page spreads scanned one page at a time back into one image, trims
+dust jackets, and repackages the result as a folder, `.cbz`, or `.pdf`. It is
+built for flatbed scanners.
+
+![A two-page spread, scanned as two flatbed scans and joined by mangaprep](img/spread_joined.jpg)
 
 **New here? Start with the [tutorial](tutorial.md).**
 
@@ -22,6 +26,14 @@ uv add "mangaprep[pdf]"
 ```
 
 ## Usage
+
+Clean a flatbed volume (pages sideways in a corner of the glass), put the dust
+jackets at the front, and join two-page spreads:
+
+```bash
+mangaprep volume.pdf --rotate 270 --split-spreads --join-spreads \
+  --jacket jacket-outside.pdf --jacket jacket-inside.pdf --cbz --pdf -o volume
+```
 
 Clean a raw B&W volume into a .cbz:
 
@@ -57,7 +69,13 @@ consensus crop statistics while still processing them.
 | `--output,-o` | Output folder/file. Required unless `--dry-run`. |
 | `--mode {auto,bw,color}` | Normalization mode; default `auto`. |
 | `--split-spreads/--no-split-spreads` | Split landscape spreads; default off. |
-| `--reading-order {rtl,ltr}` | Spread order; manga default `rtl`. |
+| `--join-spreads/--no-join-spreads` | Join facing pages whose art runs into the binding into one wide page; default off. |
+| `--join PAIR` / `--no-join PAIR` | Always join (`4-5`), or never join a pair (`4-5`) or page (`4`). Repeatable. |
+| `--join-parity {even,odd,any}` | Which pages face each other: `even` means 2-3, 4-5, ...; default `even`. |
+| `--jacket FILE` | Dust jacket or cover scan (image or 1-page PDF), placed before the pages. Repeat for more, outside first. |
+| `--jacket-rotate {0,90,180,270}` | Rotation for jackets; default same as `--rotate`. |
+| `--cover/--no-cover` | Cut the front cover out of the first jacket and put it first; default on. |
+| `--reading-order {rtl,ltr}` | Spread order; manga default `rtl`. PDFs of `rtl` books are marked right to left. |
 | `--no-crop` | Disable content crop. |
 | `--no-deskew` | Disable skew correction. |
 | `--page-detect/--no-page-detect` | Find the page against a uniform lid or bed anywhere on the glass; default on. |
@@ -131,6 +149,14 @@ in the corner of a letter-size scan:
 mangaprep volume.pdf --rotate 270 --split-spreads -o volume_out
 ```
 
+**Two-page spreads** won't lie flat across the glass, so scan each half as
+its own page, like any other page, and add `--join-spreads`. mangaprep joins
+facing pages whose art runs into the binding on both sides.
+
+**Dust jackets** can be scanned flat (flaps folded in) on the white lid
+and passed with `--jacket`. They are found by their outline, not their color,
+so white paper on a white lid works here.
+
 Phone scans are supported with `--profile phone`. It uses a wider safety inset
 and per-page crops, since framing varies between shots. Phone scanning apps
 usually straighten and crop already, so mangaprep leaves skew alone unless the
@@ -179,59 +205,65 @@ image per worker.
 - **Tone**: B&W pages map paper to `--paper-white` and ink near 0 with a gentle
   S-curve. Color pages white-balance from paper-like pixels only and work in
   LAB, so saturated ink keeps its color.
+- **Spread joining**: only facing pages are candidates (2-3, 4-5, ... with
+  `--join-parity even`), since an odd page and the next even page are the
+  front and back of one sheet. A pair is joined when both inner edges carry
+  ink across at least 12% of their height (ordinary pages have a white gutter
+  margin there). The second page is scaled to the first's height and the two
+  are placed side by side in reading order.
+- **Jackets**: everything darker than the lid, with holes filled, gives the
+  jacket's silhouette; its minimum-area rectangle gives the tilt, and after
+  deskew the crop is the largest box inside the silhouette, so no lid shows.
+  The front cover is cut at the spine, found as the straight, full-height
+  color edge about one page width from the cover's outer edge.
 - **Screentone preservation**: no harsh binarization by default; optional
   `--threshold` is explicit.
 
 ## Before / After
 
-Real scans of aged volumes. The [tutorial](tutorial.md) explains each
-step.
+Real flatbed scans of an aged volume (600 dpi, white lid, one page per scan).
+The [tutorial](tutorial.md) explains each step.
 
-**B&W pages:** the yellowed paper becomes white, ink becomes deep black, and
-screentones are kept.
+**Two-page spread, joined.** Two separate flatbed scans, each half sideways
+in a corner:
 
-| Before | After |
-|---|---|
-| ![B&W page before](img/bw_before.jpg) | ![B&W page after](img/bw_after.jpg) |
-| ![Page with dark hair before](img/bw2_before.jpg) | ![Page with dark hair after](img/bw2_after.jpg) |
+![Two flatbed scans, one per half of the spread](img/spread_flatbed_before.jpg)
 
-**Color pages:** the paper tint is removed and the ink keeps its color.
+become one upright, cleaned page with `--join-spreads`:
 
-| Before | After |
-|---|---|
-| ![Cover before](img/cover_before.jpg) | ![Cover after](img/cover_after.jpg) |
-| ![Back cover before](img/back_before.jpg) | ![Back cover after](img/back_after.jpg) |
+![The same spread joined into one page](img/spread_joined.jpg)
 
-**Sideways page:** the jacket was scanned sideways and fixed with
-`--rotate-page 3:270`.
+**Pages in the corner of the glass.** mangaprep finds the page against the
+lid, turns it upright with `--rotate 270`, straightens it by its panel
+borders, and crops it tight. Yellowed paper becomes white, ink becomes deep
+black, and screentones are kept.
 
-| Before | After |
-|---|---|
-| ![Jacket scanned sideways](img/jacket_before.jpg) | ![Jacket after rotation and cleanup](img/jacket_after.jpg) |
-
-**Flatbed scan, page in a corner:** a small page laid sideways in the corner
-of a letter-size flatbed scan, with a white lid around it. mangaprep finds the
-page against the lid, turns it upright with `--rotate 270`, straightens it by
-its panel borders, and crops it tight. Paper color is measured from the page,
-not the lid, and the page is not mistaken for a two-page spread.
-
-| Before (as scanned) | After |
+| As scanned | After |
 |---|---|
 | ![Page sideways in the corner of a flatbed scan](img/flatbed_before.jpg) | ![Same page found, upright, deskewed and cleaned](img/flatbed_after.jpg) |
+| ![Action page sideways in the corner of a flatbed scan](img/flatbed2_before.jpg) | ![Action page upright and cleaned](img/flatbed2_after.jpg) |
 
 The print on old pages is often slightly rotated relative to the paper, so the
 angle comes from the panel borders, which are what must look straight:
 
 ![Panel border before and after deskew](img/flatbed_deskew.jpg)
 
-**Two-page spread:** split at the gutter in right-to-left order with
-`--split-spreads`.
+**Dust jacket.** A glossy white jacket on a white lid, trimmed with no lid at
+any edge, with the front cover cut out at the spine (`--jacket`).
 
-![Spread before](img/spread_before.jpg)
-
-| First page (right half) | Second page (left half) |
+| As scanned | Front cover |
 |---|---|
-| ![Spread right half](img/spread_after_1.jpg) | ![Spread left half](img/spread_after_2.jpg) |
+| ![Outside jacket on the flatbed, sideways](img/jacket_flatbed_before.jpg) | ![Front cover cut from the jacket](img/cover_flatbed_after.jpg) |
+
+![The full outside jacket, trimmed and upright](img/jacket_flatbed_after.jpg)
+
+**Phone photos** (`--profile phone`): the same paper and ink cleanup, with
+color kept on color pages.
+
+| Before | After |
+|---|---|
+| ![B&W phone photo before](img/bw_before.jpg) | ![B&W phone photo after](img/bw_after.jpg) |
+| ![Color cover phone photo before](img/cover_before.jpg) | ![Color cover phone photo after](img/cover_after.jpg) |
 
 ## Limitations
 

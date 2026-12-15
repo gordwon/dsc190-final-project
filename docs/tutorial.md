@@ -8,53 +8,47 @@ use `mangaprep ...` instead.
 
 ## What you get
 
-These examples are real phone scans of an aged volume, processed by mangaprep.
+These examples are real flatbed scans of an aged volume (600 dpi, white lid,
+one page per scan), processed by mangaprep.
 
-**B&W interior page.** The gray, yellowed paper becomes white and the ink
-becomes deep black. Screentones and the last panel are kept.
+**Two-page spread.** The book won't lie flat across the glass, so the spread
+was scanned as two pages, each sideways in a corner:
 
-| Before | After |
+![Two flatbed scans, one per half of the spread](img/spread_flatbed_before.jpg)
+
+`--join-spreads` turns them upright, cleans them and joins them at the binding,
+in right-to-left order:
+
+![The same spread joined into one page](img/spread_joined.jpg)
+
+**B&W interior pages.** The page is found in the corner of the scan, turned
+upright, straightened and cropped. The yellowed paper becomes white and the
+ink becomes deep black. Screentones are kept.
+
+| As scanned | After |
 |---|---|
-| ![B&W page before](img/bw_before.jpg) | ![B&W page after](img/bw_after.jpg) |
+| ![Page sideways in the corner of a flatbed scan](img/flatbed_before.jpg) | ![Same page found, upright, deskewed and cleaned](img/flatbed_after.jpg) |
+| ![Action page sideways in the corner of a flatbed scan](img/flatbed2_before.jpg) | ![Action page upright and cleaned](img/flatbed2_after.jpg) |
 
-**Large black areas.** The hair stays solid black, with no gray blotches.
+**Dust jacket.** The white jacket on the white lid is trimmed by its outline,
+and the front cover is cut out at the spine to open the volume. The red
+lettering and the rose keep their color.
 
-| Before | After |
+| As scanned | Front cover |
 |---|---|
-| ![Page with dark hair before](img/bw2_before.jpg) | ![Page with dark hair after](img/bw2_after.jpg) |
+| ![Outside jacket on the flatbed, sideways](img/jacket_flatbed_before.jpg) | ![Front cover cut from the jacket](img/cover_flatbed_after.jpg) |
 
-**Color cover.** Only the paper tint is removed. The red lettering and the rose
-keep their color.
-
-| Before | After |
-|---|---|
-| ![Cover before](img/cover_before.jpg) | ![Cover after](img/cover_after.jpg) |
-
-| Before | After |
-|---|---|
-| ![Back cover before](img/back_before.jpg) | ![Back cover after](img/back_after.jpg) |
-
-**Sideways page.** The full jacket was scanned sideways. `--rotate-page 3:270`
-turns it upright, and it is cleaned like any other color page.
-
-| Before | After |
-|---|---|
-| ![Jacket scanned sideways](img/jacket_before.jpg) | ![Jacket after rotation and cleanup](img/jacket_after.jpg) |
-
-**Two-page spread.** A spread is split at the gutter in right-to-left reading
-order.
-
-![Spread before](img/spread_before.jpg)
-
-| First page (right half) | Second page (left half) |
-|---|---|
-| ![Spread right half](img/spread_after_1.jpg) | ![Spread left half](img/spread_after_2.jpg) |
+![The full outside jacket, trimmed and upright](img/jacket_flatbed_after.jpg)
 
 ## 1. Scan
 
 - **Flatbed or printer scanner (the main use).** Scan at 300–600 dpi, in
   **color** even for B&W pages, and close the lid. mangaprep detects whether
   each page is B&W or color and trims the lid around the page.
+- **Two-page spreads.** Scan each half as its own page, in order. Add
+  `--join-spreads` in step 4 to put them back together.
+- **Dust jacket.** Take it off the book and scan it flat on the lid, outside
+  and inside as separate scans. Pass them with `--jacket` in step 4.
 - **Phone.** A scanning app such as Adobe Scan is fine. Add `--profile phone`
   to the commands below.
 - **Input** can be a folder of images (`png`, `jpg`, `tif`, `webp`, `bmp`), a
@@ -110,6 +104,16 @@ whether the skew came from the printed content or the paper edges:
 uv run mangaprep raw_volume/ -o volume01.cbz --cbz --split-spreads
 ```
 
+For the flatbed volume above (pages sideways in a corner, plus jackets and
+spreads), the whole volume is one command, writing both a `.cbz` and a `.pdf`
+with the jackets first:
+
+```bash
+uv run mangaprep be-free-v01_p001-028.pdf --rotate 270 --split-spreads --join-spreads \
+  --jacket be-free-v01_jacket-outside.pdf --jacket be-free-v01_jacket-inside.pdf \
+  --cbz --pdf -o be-free-v01
+```
+
 Use `--pdf` for a PDF, or give a folder name as the output for loose images.
 The input is never modified.
 
@@ -133,7 +137,10 @@ press `S` for layout (single, double, long strip), direction and fit.
 | Whole volume is sideways or upside down | `--rotate 90` / `180` / `270` |
 | A wide page shouldn't be split | `--no-split 3` |
 | A cover or insert throws off the crop | `--exclude 1` or `--exclude "cover*"` |
-| Flatbed: output is the whole sheet, page not found | Scan with the lid closed. White paper on a white lid cannot be told apart: lay a dark sheet behind the page instead. |
+| Flatbed: output is the whole sheet, page not found | Scan with the lid closed. White paper on a white lid cannot be told apart for pages: lay a dark sheet behind the page instead. For a jacket or cover, pass it with `--jacket`, which finds white paper by its outline. |
+| A spread wasn't joined | `--join 4-5` (the two page numbers). If none join, the book's facing pages may start on odd pages: `--join-parity odd`. |
+| Two pages were joined that shouldn't be | `--no-join 4-5` |
+| Front cover cut in the wrong place | `--no-cover` keeps just the full jacket |
 | Flatbed: page detection picks the wrong region | `--no-page-detect` falls back to strip trimming and the volume crop |
 | Crop is too tight | `--padding 20` (adds pixels) or `--no-crop` |
 | Background strip still visible at an edge | raise `--edge-trim`, e.g. `--edge-trim 2` (percent) |
@@ -157,11 +164,17 @@ For a clean result:
 - `p0.3` (the darkest ink) is 15 or below
 - color pages keep a high `chromaTop5`
 
-## Example: the sample above
+## Example: a phone scan
 
-The images on this page came from a 6-page phone scan. Pages 3 and 5 were
-sideways, page 5 is a spread, and page 3 is a full cover jacket that should not
-be split:
+Phone photos clean up the same way. These came from a 6-page phone scan:
+
+| Before | After |
+|---|---|
+| ![B&W phone photo before](img/bw_before.jpg) | ![B&W phone photo after](img/bw_after.jpg) |
+| ![Color cover phone photo before](img/cover_before.jpg) | ![Color cover phone photo after](img/cover_after.jpg) |
+
+Pages 3 and 5 were sideways, page 5 is a spread, and page 3 is a full cover
+jacket that should not be split:
 
 ```bash
 uv run mangaprep scan.pdf -o volume01.cbz --cbz --profile phone \
