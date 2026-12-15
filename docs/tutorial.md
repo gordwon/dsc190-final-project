@@ -117,17 +117,18 @@ uv run mangaprep be-free-v01_p001-028.pdf --rotate 270 --split-spreads --join-sp
 Use `--pdf` for a PDF, or give a folder name as the output for loose images.
 The input is never modified.
 
-Read it in the built-in reader (add `--view` to the command above to open it
+Check it in the built-in viewer (add `--view` to the command above to open it
 straight away):
 
 ```bash
 uv run mangaprep-view volume01.cbz
 ```
 
-![The reader's series page](img/viewer_series.jpg)
+![Every page of the volume as a thumbnail](img/viewer_volume.jpg)
 
-It remembers where you stopped in each volume. Right to left is the default;
-press `S` for layout (single, double, long strip), direction and fit.
+Every page shows as a thumbnail, so a bad crop or a missed page stands out.
+Click one to open it. Right to left is the default. The bar at the top
+switches layout (single, double, strip), direction and fit.
 
 ## 5. Fix common problems
 
