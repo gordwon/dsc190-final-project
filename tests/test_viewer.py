@@ -50,9 +50,49 @@ def library_dir(tmp_path: Path) -> Path:
     ("03", "My Manga", ("My Manga", 3.0, "Volume 3")),
     ("series_ch_5", "x", ("series", 5.0, "Chapter 5")),
     ("oneshot", "x", ("oneshot", None, "oneshot")),
+    ("Monogatari - LN 01 - Bakemonogatari Part 1", "x", ("Monogatari", 1.0, "Volume 1")),
 ])
 def test_parse_name(stem: str, parent: str, expected: tuple) -> None:
     assert parse_name(stem, parent) == expected
+
+
+def test_pdf_shows_every_page(tmp_path: Path) -> None:
+    """Text pages are rendered; a full-page scan is served as its embedded image."""
+    pymupdf = pytest.importorskip("pymupdf")
+    scan = tmp_path / "scan.jpg"
+    _img(scan, w=140, h=200, fmt="JPEG")
+    pdf = tmp_path / "novel-v01.pdf"
+    doc = pymupdf.open()
+    for n in range(3):  # three text pages
+        doc.new_page(width=300, height=400).insert_text((40, 60), f"chapter text {n}")
+    page = doc.new_page(width=140 * 2, height=200 * 2)  # one scanned page, image fills it
+    page.insert_image(page.rect, filename=str(scan))
+    doc.save(pdf)
+    doc.close()
+
+    lib = Library([pdf])
+    lib.scan()
+    vol = next(iter(lib.volumes.values()))
+    assert len(vol.pages) == 4
+    sizes = lib.page_sizes(vol)
+    assert [p[0] for p in vol.plans] == ["render", "render", "render", "image"]
+    assert sizes[3] == (140, 200)
+    assert sizes[0][1] / sizes[0][0] == pytest.approx(400 / 300, rel=0.01)
+    data, ext = lib.page_bytes(vol, 0)
+    assert ext == ".png"
+    with Image.open(__import__("io").BytesIO(data)) as im:
+        assert im.size == sizes[0]
+    data, ext = lib.page_bytes(vol, 3)
+    assert ext == ".jpg" and data == scan.read_bytes()
+
+
+def test_default_roots_prefers_scans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mangaprep.viewer import default_roots
+
+    monkeypatch.chdir(tmp_path)
+    assert default_roots() == [Path(".")]
+    (tmp_path / "scans").mkdir()
+    assert default_roots() == [Path("scans")]
 
 
 def test_library_groups_series_and_skips_debug(library_dir: Path) -> None:

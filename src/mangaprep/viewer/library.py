@@ -1,7 +1,9 @@
 """Library scanning for the viewer: find volumes and group them into series.
 
 A volume is a folder that directly contains page images, a .cbz/.zip, or a
-.pdf (with PyMuPDF installed). Volumes are grouped into series by name:
+.pdf (with PyMuPDF installed). Every PDF page is shown: a page that is one
+full-page picture (a scan) is served as that picture, untouched; any other
+page (text, or a picture with margins) is rendered as it looks. Volumes are grouped into series by name:
 ``be-free-v01`` and ``be-free-v02.cbz`` both belong to "Be Free", and a bare
 ``v01`` or ``03`` takes its series name from the parent folder. mangaprep's
 own ``debug/`` folders are skipped.
@@ -29,8 +31,10 @@ ARCHIVE_EXTS = {".cbz", ".zip"}
 PDF_EXTS = {".pdf"}
 SKIP_DIRS = {"debug", "__MACOSX", "node_modules"}
 MAX_DEPTH = 6
+RENDER_DPI = 150         # rendered PDF pages: at most this sharp...
+RENDER_MAX_SIDE = 2000   # ...and at most this many pixels on the long side
 
-_VOL_RE = re.compile(r"(?i)(?:^|[\s._\-\[(])(?:v|vol|volume|tome|t)[\s._\-]*(\d+(?:\.\d+)?)")
+_VOL_RE = re.compile(r"(?i)(?:^|[\s._\-\[(])(?:v|vol|volume|tome|t|ln)[\s._\-]*(\d+(?:\.\d+)?)")  # ln: light novel
 _CH_RE = re.compile(r"(?i)(?:^|[\s._\-\[(])(?:c|ch|chap|chapter)[\s._\-]*(\d+(?:\.\d+)?)")
 _NUM_ONLY_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
 
@@ -47,6 +51,26 @@ def _pdf_module():
             return fitz
         except ImportError:
             return None
+
+
+def _pdf_plan(page) -> tuple[str, int, int, int]:
+    """How to show one PDF page, with its pixel size.
+
+    ("image", xref, w, h): the page is a single picture filling the page with no
+    text (a scan), so the embedded image is served as it is.
+    ("render", 0, w, h): anything else is rendered at that size.
+    The test avoids image bounding boxes, which are slow on large scans: one
+    image whose shape matches the page's is taken to fill it.
+    """
+    pw, ph = page.rect.width, page.rect.height
+    images = page.get_images(full=True)
+    if len(images) == 1 and pw > 0 and ph > 0:
+        xref, w, h = images[0][0], images[0][2], images[0][3]
+        if w and h and abs((w / h) / (pw / ph) - 1) < 0.03 and not page.get_text("text").strip():
+            return "image", xref, int(w), int(h)
+    zoom = min(RENDER_DPI / 72, RENDER_MAX_SIDE / max(pw, ph, 1))
+    box = (page.rect * _pdf_module().Matrix(zoom, zoom)).irect  # the size get_pixmap will give
+    return "render", 0, max(1, box.width), max(1, box.height)
 
 
 def _id(text: str) -> str:
@@ -88,6 +112,7 @@ class Volume:
     pages: list[str]  # file names, zip members, or pdf page indices
     mtime: float
     sizes: list[tuple[int, int]] | None = None
+    plans: list[tuple[str, int, int, int]] | None = None  # PDFs: _pdf_plan per page
 
 
 @dataclass
@@ -190,7 +215,7 @@ class Library:
                 with self._pdf_lock:
                     doc = mod.open(path)
                     try:
-                        pages = [str(i) for i, pg in enumerate(doc) if pg.get_images()]
+                        pages = [str(i) for i in range(doc.page_count)]
                     finally:
                         doc.close()
                 stem = path.stem
@@ -244,7 +269,13 @@ class Library:
             doc = mod.open(vol.path)
             try:
                 page = doc[int(name)]
-                xref = max(page.get_images(full=True), key=lambda im: im[2] * im[3])[0]
+                plans = vol.plans
+                plan = plans[index] if plans and len(plans) == len(vol.pages) else _pdf_plan(page)
+                how, xref, w, _h = plan
+                if how == "render":
+                    zoom = w / page.rect.width
+                    pix = page.get_pixmap(matrix=mod.Matrix(zoom, zoom), alpha=False)
+                    return pix.tobytes("png"), ".png"
                 raw = doc.extract_image(xref)
                 if raw.get("ext") in ("jpeg", "jpg", "png") and not raw.get("smask"):
                     ext = ".jpg" if raw["ext"] in ("jpeg", "jpg") else ".png"
@@ -257,7 +288,8 @@ class Library:
                 doc.close()
 
     def page_sizes(self, vol: Volume) -> list[tuple[int, int]]:
-        """(width, height) per page, read from image headers and cached."""
+        """(width, height) per page, cached: from image headers, or for PDFs from
+        each page's plan (which is cached too, so serving pages needs no second look)."""
         with self._lock:
             if vol.sizes is not None and len(vol.sizes) == len(vol.pages):
                 return vol.sizes
@@ -267,12 +299,12 @@ class Library:
             with self._pdf_lock:
                 doc = mod.open(vol.path)
                 try:
-                    for name in vol.pages:
-                        ims = doc[int(name)].get_images(full=True)
-                        best = max(ims, key=lambda im: im[2] * im[3])
-                        sizes.append((int(best[2]), int(best[3])))
+                    plans = [_pdf_plan(doc[int(name)]) for name in vol.pages]
                 finally:
                     doc.close()
+            sizes = [(w, h) for _how, _xref, w, h in plans]
+            with self._lock:
+                vol.plans = plans
         else:
             zf = zipfile.ZipFile(vol.path) if vol.kind == "zip" else None
             try:

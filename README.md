@@ -188,6 +188,11 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
 | `M` `D` `W` | Cycle layout / direction / fit |
 | `Esc` | Back to the volume page |
 
+With no path, `mangaprep-view` opens `scans/` if the current folder has one,
+and the current folder otherwise. PDFs show every page: scanned pages as their
+original images, and text pages (light novels, for example) rendered as they
+look.
+
 Options: `--port` (default 8190), `--no-browser`, `--host` (keep the default
 `127.0.0.1` unless you mean to share the library on your network). PDFs need
 the `pdf` extra.
