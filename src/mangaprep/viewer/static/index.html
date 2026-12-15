@@ -2,623 +2,258 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>mangaprep reader</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mangaprep viewer</title>
 <style>
-:root {
-  --bg: #121214; --panel: #1c1c20; --panel2: #26262c; --line: #33333b;
-  --text: #ececf1; --muted: #9a9aa6; --accent: #ff6740; --accent2: #ff8a6a;
-  --radius: 10px; --shadow: 0 6px 24px rgba(0,0,0,.45);
-  color-scheme: dark;
-}
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
-  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans JP", sans-serif; }
-a { color: inherit; text-decoration: none; }
-button, select, input { font: inherit; color: inherit; }
-button { cursor: pointer; }
+html, body { margin: 0; background: #fff; color: #000; font: 14px/1.4 Arial, sans-serif; text-transform: lowercase; }
+a { color: #000; text-decoration: underline; cursor: pointer; }
+a.on { text-decoration: none; font-weight: bold; cursor: default; }
+a.off { color: #999; text-decoration: none; cursor: default; }
+h1, h2 { font-size: 14px; font-weight: bold; margin: 24px 0 8px; }
+ul { margin: 0; padding: 0 0 0 18px; }
+main { padding: 12px 16px 40px; }
+.muted { color: #777; }
 .hidden { display: none !important; }
 
-/* ---------- library & series ---------- */
-.page-wrap { max-width: 1240px; margin: 0 auto; padding: 0 20px 60px; }
-header.top { position: sticky; top: 0; z-index: 5; background: rgba(18,18,20,.92);
-  backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
-header.top .bar { max-width: 1240px; margin: 0 auto; padding: 12px 20px; display: flex; gap: 14px; align-items: center; }
-.logo { font-weight: 800; font-size: 19px; letter-spacing: .2px; white-space: nowrap; }
-.logo b { color: var(--accent); }
-.search { flex: 1; max-width: 420px; margin-left: auto; background: var(--panel2); border: 1px solid var(--line);
-  border-radius: 999px; padding: 8px 14px; outline: none; }
-.search:focus { border-color: var(--accent); }
-.icon-btn { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; display: inline-flex; align-items: center; justify-content: center; line-height: 0; }
-.icon-btn:hover { border-color: var(--muted); }
-h2.section { font-size: 17px; margin: 26px 0 12px; color: var(--text); font-weight: 700; }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 18px; }
-.card { display: block; border-radius: var(--radius); overflow: hidden; background: var(--panel);
-  transition: transform .12s ease, box-shadow .12s ease; position: relative; }
-.card:hover { transform: translateY(-3px); box-shadow: var(--shadow); }
-.cover { aspect-ratio: 5 / 7.2; background: var(--panel2) center/cover no-repeat; position: relative; }
-.cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.card .meta { padding: 9px 11px 11px; }
-.card .title { font-weight: 650; font-size: 14.5px; line-height: 1.3;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.card .sub { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
-.progress { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(0,0,0,.55); }
-.progress i { display: block; height: 100%; background: var(--accent); }
-.badge { position: absolute; top: 8px; left: 8px; background: var(--accent); color: #fff; font-size: 11.5px;
-  font-weight: 700; padding: 2px 7px; border-radius: 6px; }
-.badge.done { background: #2f9e5b; }
-.row { display: grid; grid-auto-flow: column; grid-auto-columns: 150px; gap: 16px; overflow-x: auto; padding-bottom: 8px; }
-.empty { margin: 80px auto; max-width: 560px; text-align: center; color: var(--muted); }
-.empty code { background: var(--panel2); padding: 2px 6px; border-radius: 5px; color: var(--text); }
-.warn { color: #e0b050; font-size: 13px; margin-top: 18px; }
+.thumbs { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+.thumbs a { text-decoration: none; display: block; width: 120px; }
+.thumbs img { display: block; width: 120px; height: 170px; object-fit: contain; border: 1px solid #000; background: #fff; }
+.thumbs span { display: block; text-decoration: underline; }
 
-.hero { display: flex; gap: 28px; margin-top: 26px; align-items: flex-start; }
-.hero .cover { width: 220px; flex: none; border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow); }
-.hero h1 { margin: 4px 0 8px; font-size: 30px; line-height: 1.15; }
-.hero .stats { color: var(--muted); margin-bottom: 18px; }
-.btn { display: inline-flex; align-items: center; gap: 8px; background: var(--accent); color: #fff; border: 0;
-  border-radius: 9px; padding: 10px 18px; font-weight: 700; }
-.btn:hover { background: var(--accent2); }
-.btn.ghost { background: var(--panel2); color: var(--text); border: 1px solid var(--line); font-weight: 600; }
-.back { color: var(--muted); display: inline-block; margin-top: 18px; }
-.back:hover { color: var(--text); }
-@media (max-width: 640px) {
-  .hero { flex-direction: column; } .hero .cover { width: 160px; }
-  .grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; }
-}
-
-/* ---------- reader ---------- */
-#reader { position: fixed; inset: 0; background: #0b0b0c; z-index: 20; }
-#stage { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; outline: none; }
-.spread { display: flex; justify-content: center; align-items: center; min-height: 100%; min-width: 100%; width: max-content; margin: 0 auto; }
+#reader { position: fixed; inset: 0; background: #fff; display: flex; flex-direction: column; }
+#bar { padding: 6px 12px; border-bottom: 1px solid #000; display: flex; flex-wrap: wrap; gap: 4px 18px; white-space: nowrap; }
+#bar .opt a { margin-left: 6px; }
+#bar input[type=range] { -webkit-appearance: none; appearance: none; width: 100px; height: 1px; margin: 0 6px;
+  vertical-align: middle; background: #000; cursor: pointer; }
+#bar input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 8px; height: 8px; border-radius: 50%; background: #000; }
+#bar input[type=range]::-moz-range-thumb { width: 8px; height: 8px; border: 0; border-radius: 50%; background: #000; }
+#stage { flex: 1; min-height: 0; overflow: auto; outline: none; }
+.spread { display: flex; justify-content: center; align-items: flex-start; min-width: 100%; width: max-content; margin: 0 auto; }
 .spread.rtl { flex-direction: row-reverse; }
-.spread img { display: block; user-select: none; -webkit-user-drag: none; background: #fff; }
-.fit-height .spread img { height: 100vh; width: auto; max-width: 100vw; object-fit: contain; background: transparent; }
-.fit-height .spread.two img { max-width: 50vw; }
-.fit-width .spread { width: 100%; align-items: flex-start; }
-.fit-width .spread img { width: 100%; height: auto; max-width: 1400px; }
-.fit-width .spread.two img { width: 50%; max-width: 900px; }
-.fit-original .spread img { max-width: none; }
-.strip { display: flex; flex-direction: column; align-items: center; gap: var(--gap, 0px); padding: 0 0 40vh; }
-.strip img { display: block; width: min(100vw, var(--strip-w, 900px)); height: auto; background: #1a1a1d; }
-.fit-height .strip img { width: auto; height: 100vh; max-width: 100vw; }
-.fit-original .strip img { width: auto; max-width: none; }
-.imgerr { color: var(--muted); padding: 40px; text-align: center; }
-
-.chrome { position: absolute; left: 0; right: 0; z-index: 3; transition: opacity .18s ease, transform .18s ease;
-  background: rgba(16,16,18,.9); backdrop-filter: blur(8px); }
-#rtop { top: 0; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; padding: 8px 12px; }
-#rbottom { bottom: 0; border-top: 1px solid var(--line); padding: 10px 16px 12px; }
-body.ui-hidden .chrome { opacity: 0; pointer-events: none; }
-body.ui-hidden #rtop { transform: translateY(-100%); }
-body.ui-hidden #rbottom { transform: translateY(100%); }
-body.ui-hidden #stage { cursor: none; }
-#rtitle { min-width: 0; flex: 1; }
-#rtitle .s { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#rtitle select { background: transparent; border: 0; color: var(--muted); padding: 0; margin-left: -3px; max-width: 100%; }
-#rtitle select option { background: var(--panel); }
-.slider-row { display: flex; align-items: center; gap: 12px; }
-#slider { flex: 1; accent-color: var(--accent); }
-#pagenum { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 74px; text-align: center; }
-.vol-btn { background: none; border: 1px solid var(--line); border-radius: 7px; padding: 4px 10px; color: var(--muted); }
-.vol-btn:disabled { opacity: .35; cursor: default; }
-.vol-btn:not(:disabled):hover { color: var(--text); border-color: var(--muted); }
-
-.panel { position: absolute; z-index: 4; background: var(--panel); border: 1px solid var(--line);
-  border-radius: 12px; box-shadow: var(--shadow); }
-#settings { top: 56px; right: 12px; width: 330px; padding: 16px; max-height: calc(100vh - 80px); overflow: auto; }
-#settings h4 { margin: 0 0 8px; font-size: 12.5px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
-.seg { display: flex; background: var(--panel2); border-radius: 9px; padding: 3px; margin-bottom: 16px; }
-.seg button { flex: 1; background: none; border: 0; padding: 7px 6px; border-radius: 7px; color: var(--muted); font-size: 13.5px; }
-.seg button.on { background: var(--accent); color: #fff; font-weight: 650; }
-.check { display: flex; gap: 9px; align-items: center; margin-bottom: 16px; color: var(--text); font-size: 14px; }
-.keys { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; color: var(--muted); }
-kbd { background: var(--panel2); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px;
-  padding: 0 6px; font: 12px ui-monospace, monospace; color: var(--text); }
-
-#thumbs { inset: 56px 12px 80px; padding: 16px; overflow: auto; }
-#thumbs .grid { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 12px; }
-#thumbs a { position: relative; border-radius: 7px; overflow: hidden; outline: 2px solid transparent; background: var(--panel2); }
-#thumbs a.cur { outline-color: var(--accent); }
-#thumbs img { width: 100%; display: block; aspect-ratio: var(--ar, 0.7); object-fit: cover; }
-#thumbs span { position: absolute; right: 5px; bottom: 5px; background: rgba(0,0,0,.7); font-size: 12px; padding: 0 6px; border-radius: 5px; }
-
-#endcard { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center;
-  background: rgba(8,8,9,.82); backdrop-filter: blur(3px); }
-#endcard .box { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 26px 30px;
-  text-align: center; max-width: 420px; box-shadow: var(--shadow); }
-#endcard .box p { color: var(--muted); margin: 6px 0 20px; }
-#endcard .box .btns { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
-#toast { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); z-index: 6; background: rgba(0,0,0,.78);
-  padding: 9px 16px; border-radius: 9px; pointer-events: none; transition: opacity .25s; opacity: 0; }
-#toast.on { opacity: 1; }
+.spread img { display: block; outline: 1px solid #000; outline-offset: -1px; user-select: none; }
+.fit-height .spread { height: 100%; width: 100%; }
+.fit-height img { height: 100%; width: auto; max-width: 100%; object-fit: contain; }
+.fit-height .two img { max-width: 50%; }
+.strip { display: flex; flex-direction: column; align-items: center; }
+.strip img { display: block; outline: 1px solid #000; outline-offset: -1px; max-width: 100%; }
+.fit-height .strip img { height: var(--sh); width: auto; object-fit: contain; }
+.fit-original .strip img { max-width: none; }
+.fit-width .spread { width: 100%; }
+.fit-width img { width: 100%; height: auto; }
+.fit-width .two img { width: 50%; }
 </style>
 </head>
 <body>
-<div id="app"></div>
+<main id="app"></main>
 
 <div id="reader" class="hidden">
+  <div id="bar">
+    <a id="rback">back</a>
+    <span id="rtitle"></span>
+    <span><a id="bprev">prev</a> <span id="pagenum"></span> <a id="bnext">next</a></span>
+    <span class="opt" data-key="mode">layout:<a data-v="single">single</a><a data-v="double">double</a><a data-v="strip">strip</a></span>
+    <span class="opt" data-key="dir">direction:<a data-v="rtl">rtl</a><a data-v="ltr">ltr</a></span>
+    <span class="opt" data-key="fit">fit:<a data-v="height">height</a><a data-v="width">width</a><a data-v="original">original</a></span>
+    <label>scroll:<input type="range" id="spacesel" min="10" max="100" step="5"><span id="spaceval"></span></label>
+  </div>
   <div id="stage" tabindex="0"></div>
-  <div id="rtop" class="chrome">
-    <a class="icon-btn" id="rback" title="Back to series (Esc)" aria-label="Back to series"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></a>
-    <div id="rtitle"><div class="s"></div><select id="volsel" aria-label="Volume"></select></div>
-    <button class="icon-btn" id="bthumbs" title="Pages (G)" aria-label="Page overview"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>
-    <button class="icon-btn" id="bsettings" title="Reader settings (S)" aria-label="Settings"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
-    <button class="icon-btn" id="bfull" title="Fullscreen (F)" aria-label="Fullscreen"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg></button>
-  </div>
-  <div id="rbottom" class="chrome">
-    <div class="slider-row">
-      <button class="vol-btn" id="bprevvol" title="Previous volume ([)">‹ Vol</button>
-      <input type="range" id="slider" min="1" max="1" value="1" aria-label="Page">
-      <span id="pagenum">1 / 1</span>
-      <button class="vol-btn" id="bnextvol" title="Next volume (])">Vol ›</button>
-    </div>
-  </div>
-  <div id="settings" class="panel hidden">
-    <h4>Layout</h4>
-    <div class="seg" data-key="mode">
-      <button data-v="single">Single</button><button data-v="double">Double</button><button data-v="strip">Long strip</button>
-    </div>
-    <h4>Reading direction</h4>
-    <div class="seg" data-key="dir">
-      <button data-v="rtl">Right to left</button><button data-v="ltr">Left to right</button>
-    </div>
-    <h4>Fit</h4>
-    <div class="seg" data-key="fit">
-      <button data-v="height">Height</button><button data-v="width">Width</button><button data-v="original">Original</button>
-    </div>
-    <label class="check"><input type="checkbox" id="coverAlone"> First page alone in double layout</label>
-    <label class="check"><input type="checkbox" id="stripGap"> Gap between pages in long strip</label>
-    <h4>Keys</h4>
-    <div class="keys">
-      <span><kbd>←</kbd> <kbd>→</kbd></span><span>turn page (follows direction)</span>
-      <span><kbd>Space</kbd></span><span>scroll, then next page</span>
-      <span><kbd>Home</kbd> <kbd>End</kbd></span><span>first / last page</span>
-      <span><kbd>[</kbd> <kbd>]</kbd></span><span>previous / next volume</span>
-      <span><kbd>M</kbd> <kbd>D</kbd> <kbd>W</kbd></span><span>layout / direction / fit</span>
-      <span><kbd>G</kbd> <kbd>F</kbd></span><span>page overview / fullscreen</span>
-      <span><kbd>Esc</kbd></span><span>close / back</span>
-    </div>
-  </div>
-  <div id="thumbs" class="panel hidden"><div class="grid"></div></div>
-  <div id="endcard" class="hidden"><div class="box"></div></div>
-  <div id="toast"></div>
 </div>
 
 <script>
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const store = {
-  get(k, d) { try { const v = localStorage.getItem("mp:" + k); return v ? JSON.parse(v) : d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem("mp:" + k, JSON.stringify(v)); } catch {} },
-};
-const settings = Object.assign({ mode: "single", dir: "rtl", fit: "height", coverAlone: true, stripGap: false },
-                               store.get("settings", {}));
-const saveSettings = () => store.set("settings", settings);
-const progress = store.get("progress", {});
-const saveProgress = () => store.set("progress", progress);
+const settings = Object.assign({ mode: "single", dir: "rtl", fit: "height", space: 50 },
+  (() => { try { return JSON.parse(localStorage.getItem("mp:settings")) || {}; } catch { return {}; } })());
+const saveSettings = () => { try { localStorage.setItem("mp:settings", JSON.stringify(settings)); } catch {} };
+const thumb = (vid, n = 0, w = 240) => `/thumb/${vid}/${n}?w=${w}`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const app = $("#app"), reader = $("#reader"), stage = $("#stage");
 
-let library = null;
-async function loadLibrary(force) {
-  if (library && !force) return library;
-  const r = await fetch("/api/library");
-  library = await r.json();
-  library.vols = {};
-  for (const s of library.series) for (const v of s.volumes) library.vols[v.id] = { ...v, series: s };
-  return library;
-}
-const thumb = (vid, n = 0, w = 320) => `/thumb/${vid}/${n}?w=${w}`;
-const volPct = vid => { const p = progress[vid]; return p ? Math.round(100 * (p.page + 1) / p.total) : 0; };
-const isDone = vid => { const p = progress[vid]; return p && p.done; };
+async function getJSON(url) { const r = await fetch(url); return r.ok ? r.json() : null; }
 
-/* ---------------- routing ---------------- */
+/* routing: #/  ·  #/vol/<id>  ·  #/read/<id>/<page> */
 function route() {
   const h = location.hash.replace(/^#\/?/, "").split("/");
   if (h[0] === "read" && h[1]) return openReader(h[1], parseInt(h[2] || "1", 10) - 1);
   closeReader();
-  if (h[0] === "series" && h[1]) return showSeries(h[1]);
+  if (h[0] === "vol" && h[1]) return showVolume(h[1]);
   return showLibrary();
 }
-window.addEventListener("hashchange", route);
+addEventListener("hashchange", route);
 
-/* ---------------- library ---------------- */
-async function showLibrary(force) {
-  const app = $("#app");
-  await loadLibrary(force);
-  document.title = "mangaprep reader";
-  const q = (sessionStorage.getItem("mp:q") || "").toLowerCase();
-  const recent = Object.entries(progress)
-    .filter(([vid]) => library.vols[vid])
-    .sort((a, b) => b[1].t - a[1].t).slice(0, 10);
-  const series = library.series.filter(s => !q || s.title.toLowerCase().includes(q));
-  const total = library.series.reduce((n, s) => n + s.volumes.length, 0);
+/* library: every series with its volumes */
+async function showLibrary() {
+  const lib = await getJSON("/api/library");
+  document.title = "mangaprep viewer";
   app.innerHTML = `
-  <header class="top"><div class="bar">
-    <a class="logo" href="#/">manga<b>prep</b> reader</a>
-    <input class="search" id="search" placeholder="Search series" value="${esc(q)}" aria-label="Search">
-    <button class="icon-btn" id="refresh" title="Rescan library" aria-label="Rescan library"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></svg></button>
-  </div></header>
-  <main class="page-wrap">
-    ${recent.length && !q ? `<h2 class="section">Continue reading</h2><div class="row">${recent.map(([vid, p]) => {
-      const v = library.vols[vid];
-      return `<a class="card" href="#/read/${vid}/${p.page + 1}">
-        <div class="cover"><img loading="lazy" src="${thumb(vid, 0, 240)}" alt="">
-          ${p.done ? `<span class="badge done">Read</span>` : ""}
-          <div class="progress"><i style="width:${volPct(vid)}%"></i></div></div>
-        <div class="meta"><div class="title">${esc(v.series.title)}</div>
-          <div class="sub">${esc(v.title)} · p. ${p.page + 1}/${p.total}</div></div></a>`; }).join("")}</div>` : ""}
-    <h2 class="section">${q ? `Results for “${esc(q)}”` : "Library"} <span style="color:var(--muted);font-weight:400">· ${library.series.length} series, ${total} volumes</span></h2>
-    ${series.length ? `<div class="grid">${series.map(s => {
-      const read = s.volumes.filter(v => isDone(v.id)).length;
-      return `<a class="card" href="#/series/${s.id}">
-        <div class="cover"><img loading="lazy" src="${thumb(s.volumes[0].id)}" alt=""></div>
-        <div class="meta"><div class="title">${esc(s.title)}</div>
-          <div class="sub">${s.volumes.length} ${s.volumes.length === 1 ? "volume" : "volumes"}${read ? ` · ${read} read` : ""}</div></div></a>`; }).join("")}</div>`
-      : `<div class="empty">${q ? "No series match your search." :
-        `No volumes found in <code>${esc(library.roots.join(", "))}</code>.<br><br>
-         Point the viewer at mangaprep output: a folder of pages, a <code>.cbz</code>, a <code>.pdf</code>,
-         or a folder that holds several of them.`}</div>`}
-    ${library.warnings.map(w => `<div class="warn">⚠ ${esc(w)}</div>`).join("")}
-  </main>`;
-  const search = $("#search");
-  search.addEventListener("input", () => {
-    sessionStorage.setItem("mp:q", search.value);
-    clearTimeout(search._t);
-    search._t = setTimeout(async () => { await showLibrary(); const s = $("#search"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }, 180);
-  });
-  $("#refresh").onclick = () => showLibrary(true);
+    <div>mangaprep viewer</div>
+    ${lib.series.length ? lib.series.map(s => `
+      <h2>${esc(s.title)}</h2>
+      <ul>${s.volumes.map(v => `<li><a href="#/vol/${v.id}">${esc(v.name)}</a>
+        <span class="muted">${plural(v.pages, "page")}, ${v.kind === "dir" ? "folder" : esc(v.kind)}</span></li>`).join("")}</ul>`).join("")
+    : `<p>no volumes found in ${esc(lib.roots.join(", "))}.</p>`}
+    ${lib.warnings.map(w => `<p class="muted">warning: ${esc(w)}</p>`).join("")}`;}
+
+/* volume: all pages as thumbnails */
+async function showVolume(vid) {
+  const v = await getJSON(`/api/volume/${vid}`);
+  if (!v) { app.innerHTML = `<a href="#/">library</a><p>volume not found.</p>`; return; }
+  document.title = v.name;
+  const link = (id, label) => id ? `<a href="#/vol/${id}">${label}</a>` : `<a class="off">${label}</a>`;
+  app.innerHTML = `
+    <div><a href="#/">library</a> · ${link(v.prev, "prev volume")} · ${link(v.next, "next volume")}</div>
+    <h1>${esc(v.series.title)} / ${esc(v.name)} <span class="muted">· ${plural(v.pages, "page")}</span></h1>
+    <div class="thumbs">${Array.from({ length: v.pages }, (_, i) =>
+      `<a href="#/read/${v.id}/${i + 1}"><img loading="lazy" src="${thumb(v.id, i)}" alt=""><span>${i + 1}</span></a>`).join("")}</div>`;
+  scrollTo(0, 0);
 }
 
-/* ---------------- series ---------------- */
-async function showSeries(sid) {
-  await loadLibrary(true);
-  const s = library.series.find(x => x.id === sid);
-  const app = $("#app");
-  if (!s) { app.innerHTML = `<main class="page-wrap"><a class="back" href="#/">← Library</a><div class="empty">Series not found.</div></main>`; return; }
-  document.title = s.title + " · mangaprep reader";
-  const pages = s.volumes.reduce((n, v) => n + v.pages, 0);
-  // Resume: most recently read unfinished volume, else first unread, else the first.
-  const touched = s.volumes.filter(v => progress[v.id]).sort((a, b) => progress[b.id].t - progress[a.id].t);
-  let resume = touched.find(v => !isDone(v.id));
-  let label;
-  if (resume) label = `Continue ${resume.title} · p. ${progress[resume.id].page + 1}`;
-  else {
-    resume = s.volumes.find(v => !isDone(v.id)) || s.volumes[0];
-    label = touched.length ? `Read ${resume.title}` : "Start reading";
-  }
-  const rp = progress[resume.id] && !isDone(resume.id) ? progress[resume.id].page + 1 : 1;
-  app.innerHTML = `
-  <header class="top"><div class="bar"><a class="logo" href="#/">manga<b>prep</b> reader</a></div></header>
-  <main class="page-wrap">
-    <a class="back" href="#/">← Library</a>
-    <section class="hero">
-      <div class="cover"><img src="${thumb(s.volumes[0].id, 0, 480)}" alt=""></div>
-      <div>
-        <h1>${esc(s.title)}</h1>
-        <div class="stats">${s.volumes.length} ${s.volumes.length === 1 ? "volume" : "volumes"} · ${pages} pages</div>
-        <a class="btn" href="#/read/${resume.id}/${rp}">▶ ${esc(label)}</a>
-      </div>
-    </section>
-    <h2 class="section">Volumes</h2>
-    <div class="grid">${s.volumes.map(v => `
-      <a class="card" href="#/read/${v.id}/${progress[v.id] && !isDone(v.id) ? progress[v.id].page + 1 : 1}" title="${esc(v.name)}">
-        <div class="cover"><img loading="lazy" src="${thumb(v.id)}" alt="">
-          ${isDone(v.id) ? `<span class="badge done">Read</span>` : progress[v.id] ? `<span class="badge">${volPct(v.id)}%</span>` : ""}
-          ${progress[v.id] ? `<div class="progress"><i style="width:${volPct(v.id)}%"></i></div>` : ""}</div>
-        <div class="meta"><div class="title">${esc(v.title)}</div><div class="sub">${v.pages} pages · ${esc(v.kind === "dir" ? "folder" : v.kind)}</div></div>
-      </a>`).join("")}</div>
-  </main>`;
-  window.scrollTo(0, 0);
-}
-
-/* ---------------- reader ---------------- */
-const R = { vol: null, views: [], view: 0, page: 0, preloaded: new Set(), hideT: 0, ending: false };
-const reader = $("#reader"), stage = $("#stage");
+/* reader */
+const R = { vol: null, views: [], view: 0, page: 0 };
 
 async function openReader(vid, page) {
   if (!R.vol || R.vol.id !== vid) {
-    const r = await fetch(`/api/volume/${vid}`);
-    if (!r.ok) { location.hash = "#/"; return; }
-    R.vol = await r.json();
-    R.preloaded.clear();
-    buildVolSelect();
+    R.vol = await getJSON(`/api/volume/${vid}`);
+    if (!R.vol) { location.hash = "#/"; return; }
   }
   reader.classList.remove("hidden");
-  document.body.style.overflow = "hidden";
-  document.title = `${R.vol.series.title} · ${R.vol.title}`;
-  $("#rtitle .s").textContent = R.vol.series.title;
-  $("#rback").href = `#/series/${R.vol.series.id}`;
-  $("#bprevvol").disabled = !R.vol.prev;
-  $("#bnextvol").disabled = !R.vol.next;
+  app.classList.add("hidden");
+  document.title = R.vol.name;
+  $("#rback").href = `#/vol/${R.vol.id}`;
+  $("#rtitle").textContent = `${R.vol.series.title} / ${R.vol.name}`;
   R.page = Math.max(0, Math.min(R.vol.pages - 1, isNaN(page) ? 0 : page));
   layout();
-  showUI();
   stage.focus({ preventScroll: true });
 }
-function closeReader() {
-  if (reader.classList.contains("hidden")) return;
-  reader.classList.add("hidden");
-  document.body.style.overflow = "";
-  document.body.classList.remove("ui-hidden");
-  hidePanels(); hideEnd();
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-}
-function buildVolSelect() {
-  const sel = $("#volsel");
-  sel.innerHTML = R.vol.volumes.map(v => `<option value="${v.id}">${esc(v.title)}</option>`).join("");
-  sel.value = R.vol.id;
-}
-$("#volsel").onchange = e => { location.hash = `#/read/${e.target.value}/${(progress[e.target.value] && !progress[e.target.value].done) ? progress[e.target.value].page + 1 : 1}`; };
+function closeReader() { reader.classList.add("hidden"); app.classList.remove("hidden"); }
 
 const isWide = i => { const s = R.vol.sizes[i]; return s && s[0] > s[1] * 1.05; };
 function buildViews() {
   const n = R.vol.pages, v = [];
   if (settings.mode !== "double") { for (let i = 0; i < n; i++) v.push([i]); return v; }
-  let i = 0;
-  if (settings.coverAlone && n) { v.push([0]); i = 1; }
-  while (i < n) {
+  if (n) v.push([0]);  // cover alone
+  for (let i = 1; i < n;) {
     if (isWide(i) || i + 1 >= n || isWide(i + 1)) { v.push([i]); i += 1; }
     else { v.push([i, i + 1]); i += 2; }
   }
   return v;
 }
-const viewOf = p => Math.max(0, R.views.findIndex(v => v.includes(p)));
 
 function layout() {
-  hideEnd();
+  for (const opt of document.querySelectorAll("#bar .opt"))
+    for (const a of opt.children) a.classList.toggle("on", settings[opt.dataset.key] === a.dataset.v);
   stage.className = "fit-" + settings.fit;
-  stage.style.setProperty("--gap", settings.stripGap ? "14px" : "0px");
   R.views = buildViews();
-  R.view = viewOf(R.page);
-  const sl = $("#slider");
-  sl.max = R.vol.pages; sl.style.direction = settings.dir === "rtl" ? "rtl" : "ltr";
-  if (settings.mode === "strip") renderStrip(); else renderView();
+  R.view = Math.max(0, R.views.findIndex(v => v.includes(R.page)));
+  render();
 }
 
-function imgEl(i, lazy) {
+function pageImg(i, lazy) {
   const im = new Image();
-  im.alt = `Page ${i + 1}`;
+  im.alt = `page ${i + 1}`;
+  im.draggable = false;
   const s = R.vol.sizes[i];
   if (s && s[0]) { im.width = s[0]; im.height = s[1]; }
   if (lazy) im.loading = "lazy";
-  im.decoding = "async";
-  im.draggable = false;
-  im.onerror = () => { const d = document.createElement("div"); d.className = "imgerr"; d.textContent = `Page ${i + 1} could not be loaded.`; im.replaceWith(d); };
   im.src = `/page/${R.vol.id}/${i}`;
   return im;
 }
 
-function renderView() {
+function showPage(v) {
+  $("#pagenum").textContent = `${v.map(i => i + 1).join("-")} / ${R.vol.pages}`;
+  $("#bprev").className = R.view > 0 ? "" : "off";
+  $("#bnext").className = R.view < R.views.length - 1 ? "" : "off";
+  history.replaceState(null, "", `#/read/${R.vol.id}/${R.page + 1}`);
+}
+
+/* strip: every page in one vertical column */
+function renderStrip() {
+  stage.style.setProperty("--sh", stage.clientHeight + "px");
+  const col = document.createElement("div");
+  col.className = "strip";
+  for (let i = 0; i < R.vol.pages; i++) col.appendChild(pageImg(i, Math.abs(i - R.page) > 2));
+  stage.replaceChildren(col);
+  stage.scrollTop = col.children[R.page].offsetTop;
+  showPage([R.page]);
+}
+stage.addEventListener("scroll", () => {
+  if (settings.mode !== "strip" || R.raf) return;
+  R.raf = requestAnimationFrame(() => {
+    R.raf = 0;
+    const kids = $(".strip", stage)?.children; if (!kids) return;
+    const y = stage.scrollTop + stage.clientHeight * 0.35;
+    let p = 0;
+    while (p + 1 < kids.length && kids[p + 1].offsetTop <= y) p++;
+    if (p !== R.page) { R.page = R.view = p; showPage([p]); }
+  });
+}, { passive: true });
+addEventListener("resize", () => { if (R.vol && settings.mode === "strip") stage.style.setProperty("--sh", stage.clientHeight + "px"); });
+
+function render() {
+  if (settings.mode === "strip") return renderStrip();
   const v = R.views[R.view];
   const sp = document.createElement("div");
   sp.className = "spread" + (settings.dir === "rtl" ? " rtl" : "") + (v.length === 2 ? " two" : "");
-  for (const i of v) sp.appendChild(imgEl(i, false));
+  for (const i of v) sp.appendChild(pageImg(i, false));
   stage.replaceChildren(sp);
   stage.scrollTop = 0;
-  // RTL in an overflowing spread: start at the right-hand (first) page.
   stage.scrollLeft = settings.dir === "rtl" ? stage.scrollWidth : 0;
   R.page = v[0];
-  afterMove();
-  preload();
+  showPage(v);
+  for (const d of [1, -1]) for (const i of R.views[R.view + d] || []) new Image().src = `/page/${R.vol.id}/${i}`;
 }
 
-function renderStrip() {
-  const col = document.createElement("div");
-  col.className = "strip";
-  for (let i = 0; i < R.vol.pages; i++) col.appendChild(imgEl(i, Math.abs(i - R.page) > 2));
-  stage.replaceChildren(col);
-  requestAnimationFrame(() => { const el = col.children[R.page]; if (el) stage.scrollTop = el.offsetTop; afterMove(); });
+function go(view) {
+  if (view < 0 || view >= R.views.length) return;
+  if (settings.mode === "strip") { stage.scrollTop = $(".strip", stage).children[view].offsetTop; return; }
+  R.view = view; render();
 }
-stage.addEventListener("scroll", () => {
-  if (settings.mode !== "strip" || reader.classList.contains("hidden")) return;
-  if (R._raf) return;
-  R._raf = requestAnimationFrame(() => {
-    R._raf = 0;
-    const kids = $(".strip", stage)?.children; if (!kids) return;
-    const y = stage.scrollTop + stage.clientHeight * 0.35;
-    let lo = 0, hi = kids.length - 1;
-    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (kids[mid].offsetTop <= y) lo = mid; else hi = mid - 1; }
-    if (lo !== R.page) { R.page = lo; R.view = lo; afterMove(); }
-  });
-}, { passive: true });
+const next = () => go(R.view + 1), prev = () => go(R.view - 1);
+function setSetting(k, v) { settings[k] = v; saveSettings(); layout(); }
 
-function afterMove() {
-  const v = settings.mode === "strip" ? [R.page] : R.views[R.view];
-  const last = v[v.length - 1];
-  $("#slider").value = R.page + 1;
-  $("#pagenum").textContent = v.length === 2 ? `${v[0] + 1}-${v[1] + 1} / ${R.vol.pages}` : `${R.page + 1} / ${R.vol.pages}`;
-  const prev = progress[R.vol.id] || {};
-  progress[R.vol.id] = { page: R.page, total: R.vol.pages, t: Date.now(), done: prev.done || last >= R.vol.pages - 1 };
-  saveProgress();
-  history.replaceState(null, "", `#/read/${R.vol.id}/${R.page + 1}`);
-  if (!$("#thumbs").classList.contains("hidden")) markThumb();
+$("#bprev").onclick = prev;
+$("#bnext").onclick = next;
+for (const opt of document.querySelectorAll("#bar .opt"))
+  opt.addEventListener("click", e => { const a = e.target.closest("a"); if (a) setSetting(opt.dataset.key, a.dataset.v); });
+
+/* space scrolls this share of the screen; past the bottom (or top) it turns the page */
+const spacesel = $("#spacesel");
+const showSpace = () => { spacesel.value = settings.space; $("#spaceval").textContent = settings.space + "%"; };
+spacesel.oninput = () => { settings.space = +spacesel.value; saveSettings(); showSpace(); };
+spacesel.onchange = () => stage.focus({ preventScroll: true });
+showSpace();
+function spaceScroll(up) {
+  const dy = stage.clientHeight * settings.space / 100;
+  if (settings.mode === "strip") return stage.scrollBy({ top: up ? -dy : dy, behavior: "smooth" });
+  const atTop = stage.scrollTop <= 1;
+  const atBottom = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 1;
+  if (up) atTop ? prev() : stage.scrollBy({ top: -dy, behavior: "smooth" });
+  else atBottom ? next() : stage.scrollBy({ top: dy, behavior: "smooth" });
 }
 
-function preload() {
-  for (const d of [1, 2, -1]) {
-    const v = R.views[R.view + d]; if (!v) continue;
-    for (const i of v) {
-      const key = R.vol.id + ":" + i;
-      if (R.preloaded.has(key)) continue;
-      R.preloaded.add(key);
-      const im = new Image(); im.decoding = "async"; im.src = `/page/${R.vol.id}/${i}`;
-    }
-  }
-}
-
-function go(viewIdx) {
-  if (settings.mode === "strip") {
-    const p = Math.max(0, Math.min(R.vol.pages - 1, viewIdx));
-    const el = $(".strip", stage)?.children[p];
-    if (el) stage.scrollTo({ top: el.offsetTop, behavior: "auto" });
-    return;
-  }
-  if (viewIdx >= R.views.length) return showEnd();
-  if (viewIdx < 0) { toast(R.vol.prev ? "First page · [ for previous volume" : "First page"); return; }
-  hideEnd();
-  R.view = viewIdx;
-  renderView();
-}
-const next = () => {
-  if (R.ending) return R.vol.next ? gotoVolume(R.vol.next) : hideEnd();
-  if (settings.mode === "strip") {
-    if (stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 4) return showEnd();
-    return stage.scrollBy({ top: stage.clientHeight * 0.88, behavior: "smooth" });
-  }
-  go(R.view + 1);
-};
-const prev = () => {
-  if (R.ending) return hideEnd();
-  if (settings.mode === "strip") return stage.scrollBy({ top: -stage.clientHeight * 0.88, behavior: "smooth" });
-  go(R.view - 1);
-};
-function gotoVolume(vid) {
-  if (!vid) return;
-  const p = progress[vid];
-  location.hash = `#/read/${vid}/${p && !p.done ? p.page + 1 : 1}`;
-}
-
-function showEnd() {
-  R.ending = true;
-  const box = $("#endcard .box");
-  const nv = R.vol.next && R.vol.volumes.find(v => v.id === R.vol.next);
-  box.innerHTML = `<h2 style="margin:0">End of ${esc(R.vol.title)}</h2>
-    <p>${esc(R.vol.series.title)}</p>
-    <div class="btns">${nv ? `<button class="btn" id="endnext">Read ${esc(nv.title)} →</button>` : ""}
-      <a class="btn ghost" href="#/series/${R.vol.series.id}">Back to series</a>
-      <button class="btn ghost" id="endstay">Stay here</button></div>`;
-  $("#endcard").classList.remove("hidden");
-  if (nv) $("#endnext").onclick = () => gotoVolume(nv.id);
-  $("#endstay").onclick = hideEnd;
-  showUI(true);
-}
-function hideEnd() { R.ending = false; $("#endcard").classList.add("hidden"); }
-
-/* chrome visibility */
-function showUI(stay) {
-  document.body.classList.remove("ui-hidden");
-  clearTimeout(R.hideT);
-  if (!stay) R.hideT = setTimeout(() => { if (!panelOpen()) document.body.classList.add("ui-hidden"); }, 2600);
-}
-const toggleUI = () => document.body.classList.contains("ui-hidden") ? showUI() : document.body.classList.add("ui-hidden");
-reader.addEventListener("mousemove", e => {
-  if (e.clientY < 70 || e.clientY > innerHeight - 90) showUI();
-});
-let toastT = 0;
-function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), 1300); }
-
-/* panels */
-const panelOpen = () => !$("#settings").classList.contains("hidden") || !$("#thumbs").classList.contains("hidden");
-function hidePanels() { $("#settings").classList.add("hidden"); $("#thumbs").classList.add("hidden"); }
-function toggleSettings() {
-  const p = $("#settings"); const open = p.classList.contains("hidden");
-  hidePanels(); if (open) { syncSettings(); p.classList.remove("hidden"); showUI(true); } else showUI();
-}
-function syncSettings() {
-  for (const seg of document.querySelectorAll("#settings .seg"))
-    for (const b of seg.children) b.classList.toggle("on", settings[seg.dataset.key] === b.dataset.v);
-  $("#coverAlone").checked = settings.coverAlone;
-  $("#stripGap").checked = settings.stripGap;
-}
-for (const seg of document.querySelectorAll("#settings .seg"))
-  seg.addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; setSetting(seg.dataset.key, b.dataset.v); });
-$("#coverAlone").onchange = e => setSetting("coverAlone", e.target.checked);
-$("#stripGap").onchange = e => setSetting("stripGap", e.target.checked);
-function setSetting(k, v) { settings[k] = v; saveSettings(); syncSettings(); if (R.vol) layout(); }
-const cycle = (k, vals, names) => { const i = (vals.indexOf(settings[k]) + 1) % vals.length; setSetting(k, vals[i]); toast(names[i]); };
-
-function toggleThumbs() {
-  const p = $("#thumbs"); const open = p.classList.contains("hidden");
-  hidePanels();
-  if (!open) return showUI();
-  const g = $(".grid", p);
-  if (g.dataset.vol !== R.vol.id) {
-    g.dataset.vol = R.vol.id;
-    g.innerHTML = Array.from({ length: R.vol.pages }, (_, i) => {
-      const s = R.vol.sizes[i] || [7, 10];
-      return `<a href="#" data-p="${i}" style="--ar:${(s[0] / s[1] || 0.7).toFixed(3)}"><img loading="lazy" src="${thumb(R.vol.id, i, 240)}" alt=""><span>${i + 1}</span></a>`;
-    }).join("");
-    g.onclick = e => { const a = e.target.closest("a"); if (!a) return; e.preventDefault(); hidePanels(); jumpPage(+a.dataset.p); };
-  }
-  p.classList.remove("hidden"); showUI(true); markThumb();
-}
-function markThumb() {
-  const g = $("#thumbs .grid");
-  for (const a of g.children) a.classList.toggle("cur", +a.dataset.p === R.page);
-  g.querySelector("a.cur")?.scrollIntoView({ block: "nearest" });
-}
-function jumpPage(p) { if (settings.mode === "strip") go(p); else go(viewOf(p)); }
-
-/* controls */
-$("#bsettings").onclick = toggleSettings;
-$("#bthumbs").onclick = toggleThumbs;
-$("#bfull").onclick = () => document.fullscreenElement ? document.exitFullscreen() : reader.requestFullscreen?.().catch(() => {});
-$("#bprevvol").onclick = () => gotoVolume(R.vol.prev);
-$("#bnextvol").onclick = () => gotoVolume(R.vol.next);
-const slider = $("#slider");
-slider.oninput = () => { $("#pagenum").textContent = `${slider.value} / ${R.vol.pages}`; };
-slider.onchange = () => jumpPage(+slider.value - 1);
-
-let swallowClick = false;
 stage.addEventListener("click", e => {
-  if (swallowClick) { swallowClick = false; return; }
-  if (panelOpen()) { hidePanels(); showUI(); return; }
-  if (settings.mode === "strip") { toggleUI(); return; }
-  const x = e.clientX / innerWidth;
-  if (x > 0.35 && x < 0.65) return toggleUI();
-  const leftSide = x <= 0.35;
-  (leftSide === (settings.dir === "rtl")) ? next() : prev();
+  const left = e.clientX < innerWidth / 2;
+  (left === (settings.dir === "rtl")) ? next() : prev();
 });
-let touch = null;
-stage.addEventListener("touchstart", e => { if (e.touches.length === 1) touch = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() }; }, { passive: true });
-stage.addEventListener("touchend", e => {
-  if (!touch || settings.mode === "strip") return;
-  const dx = e.changedTouches[0].clientX - touch.x, dy = e.changedTouches[0].clientY - touch.y;
-  touch = null;
-  if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy) && stage.scrollWidth <= stage.clientWidth + 2) {
-    swallowClick = true; setTimeout(() => swallowClick = false, 400);
-    // Manga: swiping right brings in the next page; western comics the reverse.
-    ((dx > 0) === (settings.dir === "rtl")) ? next() : prev();
-  }
-}, { passive: true });
 
 document.addEventListener("keydown", e => {
   if (reader.classList.contains("hidden") || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.target.tagName === "SELECT" || (e.target.tagName === "INPUT" && e.target.type !== "range" && e.target.type !== "checkbox")) return;
-  const rtl = settings.dir === "rtl";
-  const k = e.key;
-  const scrollable = stage.scrollHeight > stage.clientHeight + 2;
-  let handled = true;
-  if (k === "ArrowLeft") rtl ? next() : prev();
-  else if (k === "ArrowRight") rtl ? prev() : next();
-  else if (k === " " || k === "PageDown") {
-    if (settings.mode !== "strip" && scrollable && stage.scrollTop + stage.clientHeight < stage.scrollHeight - 2 && !e.shiftKey)
-      stage.scrollBy({ top: stage.clientHeight * 0.88, behavior: "smooth" });
-    else e.shiftKey ? prev() : next();
-  }
-  else if (k === "PageUp") prev();
-  else if (k === "ArrowDown" && settings.mode !== "strip" && !scrollable) next();
-  else if (k === "ArrowUp" && settings.mode !== "strip" && !scrollable) prev();
-  else if (k === "Home") jumpPage(0);
-  else if (k === "End") jumpPage(R.vol.pages - 1);
-  else if (k === "]") gotoVolume(R.vol.next);
-  else if (k === "[") gotoVolume(R.vol.prev);
-  else if (k === "m" || k === "M") cycle("mode", ["single", "double", "strip"], ["Single page", "Double page", "Long strip"]);
-  else if (k === "d" || k === "D") cycle("dir", ["rtl", "ltr"], ["Right to left", "Left to right"]);
-  else if (k === "w" || k === "W") cycle("fit", ["height", "width", "original"], ["Fit height", "Fit width", "Original size"]);
-  else if (k === "g" || k === "G") toggleThumbs();
-  else if (k === "s" || k === "S") toggleSettings();
-  else if (k === "f" || k === "F") $("#bfull").click();
-  else if (k === "Escape") {
-    if (R.ending) hideEnd();
-    else if (panelOpen()) { hidePanels(); showUI(); }
-    else location.hash = `#/series/${R.vol.series.id}`;
-  }
-  else handled = false;
-  if (handled) e.preventDefault();
+  const rtl = settings.dir === "rtl", k = e.key.toLowerCase();
+  if (e.target === spacesel && k.startsWith("arrow")) return;
+  if (k === " ") spaceScroll(e.shiftKey);
+  else if (k === "arrowleft") rtl ? next() : prev();
+  else if (k === "arrowright") rtl ? prev() : next();
+  else if (k === "home") go(0);
+  else if (k === "end") go(R.views.length - 1);
+  else if (k === "m") setSetting("mode", { single: "double", double: "strip", strip: "single" }[settings.mode]);
+  else if (k === "d") setSetting("dir", rtl ? "ltr" : "rtl");
+  else if (k === "w") setSetting("fit", { height: "width", width: "original", original: "height" }[settings.fit]);
+  else if (k === "escape") location.hash = `#/vol/${R.vol.id}`;
+  else return;
+  e.preventDefault();
 });
-addEventListener("resize", () => { if (R.vol && !reader.classList.contains("hidden") && settings.mode === "strip") afterMove(); });
 
 route();
 </script>
