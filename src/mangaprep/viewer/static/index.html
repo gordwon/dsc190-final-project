@@ -10,13 +10,13 @@ html, body { margin: 0; background: #fff; color: #000; font: 14px/1.4 Arial, san
 a { color: #000; text-decoration: underline; cursor: pointer; }
 a.on { text-decoration: none; font-weight: bold; cursor: default; }
 a.off { color: #999; text-decoration: none; cursor: default; }
-h1, h2 { font-size: 14px; font-weight: bold; margin: 24px 0 8px; }
+h1, h2 { font-size: 14px; font-weight: bold; margin: 12px 0 4px; }
 ul { margin: 0; padding: 0 0 0 18px; }
-main { padding: 12px 16px 40px; }
+main { padding: 4px 16px 16px; }
 .muted { color: #777; }
 .hidden { display: none !important; }
 
-.thumbs { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+.thumbs { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; }
 .thumbs a { text-decoration: none; display: block; width: 120px; }
 .thumbs img { display: block; width: 120px; height: 170px; object-fit: contain; border: 1px solid #555; background: #fff; }
 .thumbs span { display: block; text-decoration: underline; }
@@ -28,8 +28,8 @@ main { padding: 12px 16px 40px; }
   background-image: linear-gradient(#dedede 1px, transparent 1px), linear-gradient(90deg, #dedede 1px, transparent 1px),
                     linear-gradient(#ebebeb 1px, transparent 1px), linear-gradient(90deg, #ebebeb 1px, transparent 1px);
   background-size: 40px 40px, 40px 40px, 8px 8px, 8px 8px; }
-.top { margin: -12px -16px 0; padding: 8px 16px; }  /* full width, above the page's own padding */
-#bar { padding: 6px 12px; display: flex; flex-wrap: wrap; gap: 4px 18px; white-space: nowrap; }
+.top { margin: -4px -16px 0; padding: 2px 16px; }  /* full width, above the page's own padding */
+#bar { padding: 2px 12px; display: flex; flex-wrap: wrap; gap: 0 18px; white-space: nowrap; }
 #bar .opt a { margin-left: 6px; }
 #bar input[type=range] { -webkit-appearance: none; appearance: none; width: 100px; height: 1px; margin: 0 6px;
   vertical-align: middle; background: #000; cursor: pointer; }
@@ -49,6 +49,7 @@ main { padding: 12px 16px 40px; }
 .fit-width .spread { width: 100%; }
 .fit-width img { width: 100%; height: auto; }
 .fit-width .two img { width: 50%; }
+.no-lines img { outline: none !important; }  /* outlines: off */
 </style>
 </head>
 <body>
@@ -62,6 +63,7 @@ main { padding: 12px 16px 40px; }
     <span class="opt" data-key="mode">layout:<a data-v="single">single</a><a data-v="double">double</a><a data-v="strip">strip</a></span>
     <span class="opt" data-key="dir">direction:<a data-v="rtl">rtl</a><a data-v="ltr">ltr</a></span>
     <span class="opt" data-key="fit">fit:<a data-v="height">height</a><a data-v="width">width</a><a data-v="original">original</a></span>
+    <span class="opt" data-key="lines">outlines:<a data-v="on">on</a><a data-v="off">off</a></span>
     <label>scroll:<input type="range" id="spacesel" min="10" max="100" step="5"><span id="spaceval"></span></label>
   </div>
   <div id="stage" tabindex="0"></div>
@@ -71,7 +73,7 @@ main { padding: 12px 16px 40px; }
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const settings = Object.assign({ mode: "single", dir: "rtl", fit: "height", space: 50 },
+const settings = Object.assign({ mode: "single", dir: "rtl", fit: "height", lines: "on", space: 50 },
   (() => { try { return JSON.parse(localStorage.getItem("mp:settings")) || {}; } catch { return {}; } })());
 const saveSettings = () => { try { localStorage.setItem("mp:settings", JSON.stringify(settings)); } catch {} };
 const thumb = (vid, n = 0, w = 240) => `/thumb/${vid}/${n}?w=${w}`;
@@ -151,7 +153,7 @@ function buildViews() {
 function layout() {
   for (const opt of document.querySelectorAll("#bar .opt"))
     for (const a of opt.children) a.classList.toggle("on", settings[opt.dataset.key] === a.dataset.v);
-  stage.className = "fit-" + settings.fit;
+  stage.className = "fit-" + settings.fit + (settings.lines === "off" ? " no-lines" : "");
   R.views = buildViews();
   R.view = Math.max(0, R.views.findIndex(v => v.includes(R.page)));
   render();
@@ -257,6 +259,7 @@ document.addEventListener("keydown", e => {
   else if (k === "m") setSetting("mode", { single: "double", double: "strip", strip: "single" }[settings.mode]);
   else if (k === "d") setSetting("dir", rtl ? "ltr" : "rtl");
   else if (k === "w") setSetting("fit", { height: "width", width: "original", original: "height" }[settings.fit]);
+  else if (k === "o") setSetting("lines", settings.lines === "on" ? "off" : "on");
   else if (k === "escape") location.hash = `#/vol/${R.vol.id}`;
   else return;
   e.preventDefault();
