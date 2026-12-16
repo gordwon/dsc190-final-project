@@ -123,8 +123,10 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
   you scroll through). Right to left by default (switch to left to right for
   western comics). In double layout the first page stands alone, and wide
   pages such as unsplit spreads or jackets get the whole screen. Fit height,
-  fit width, or original size. Pages have a thin black edge so crops are easy
-  to judge.
+  fit width, or original size. In fit height, pages of the volume's usual shape
+  all get the same width, so small differences in how each scan was cropped
+  don't make the page edges shift as you read. Pages have a thin grey edge so
+  crops are easy to judge (`O` turns it off).
 
 ![A joined two-page spread in the reader](img/viewer_spread.jpg)
 

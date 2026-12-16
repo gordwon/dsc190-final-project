@@ -31,20 +31,26 @@ main { padding: 4px 16px 16px; }
 .top { margin: -4px -16px 0; padding: 2px 16px; }  /* full width, above the page's own padding */
 #bar { padding: 2px 12px; display: flex; flex-wrap: wrap; gap: 0 18px; white-space: nowrap; }
 #bar .opt a { margin-left: 6px; }
+#pagenum { display: inline-block; text-align: center; }  /* fixed width (set in layout), so the bar never reflows as you page */
 #bar input[type=range] { -webkit-appearance: none; appearance: none; width: 100px; height: 1px; margin: 0 6px;
   vertical-align: middle; background: #000; cursor: pointer; }
 #bar input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 8px; height: 8px; border-radius: 50%; background: #000; }
 #bar input[type=range]::-moz-range-thumb { width: 8px; height: 8px; border: 0; border-radius: 50%; background: #000; }
-#stage { flex: 1; min-height: 0; overflow: auto; outline: none; }
+#stage { flex: 1; min-height: 0; overflow: auto; outline: none; position: relative; }  /* pages' offsetTop counts from here */
 .spread { display: flex; justify-content: center; align-items: flex-start; min-width: 100%; width: max-content; margin: 0 auto; }
 .spread.rtl { flex-direction: row-reverse; }
 .spread img { display: block; outline: 1px solid #555; outline-offset: -1px; user-select: none; }
 .fit-height .spread { height: 100%; width: 100%; }
-.fit-height img { height: 100%; width: auto; max-width: 100%; object-fit: contain; }
+/* fit height. Pages are sized by width (screen height x their shape, --ar), so a page that has to
+   shrink to fit a narrow window keeps its shape and its outline hugs it. Pages of the volume's
+   usual shape all get one width (--pw), so their edges line up. A page of unknown size falls back
+   to the screen height. */
+.fit-height img { height: var(--sh); width: auto; max-width: 100%; object-fit: contain; }
+.fit-height img.shaped { width: calc(var(--sh) * var(--ar)); height: auto; }
+.fit-height img.even { width: var(--pw); }
 .fit-height .two img { max-width: 50%; }
 .strip { display: flex; flex-direction: column; align-items: center; }
 .strip img { display: block; outline: 1px solid #555; outline-offset: -1px; max-width: 100%; }
-.fit-height .strip img { height: var(--sh); width: auto; object-fit: contain; }
 .fit-original .strip img { max-width: none; }
 .fit-width .spread { width: 100%; }
 .fit-width img { width: 100%; height: auto; }
@@ -126,6 +132,7 @@ async function openReader(vid, page) {
   if (!R.vol || R.vol.id !== vid) {
     R.vol = await getJSON(`/api/volume/${vid}`);
     if (!R.vol) { location.hash = "#/"; return; }
+    measureShapes();
   }
   reader.classList.remove("hidden");
   app.classList.add("hidden");
@@ -150,10 +157,39 @@ function buildViews() {
   return v;
 }
 
+/* Scanned pages are each cropped a little differently, so in fit height their widths would wander
+   by a few percent. Pages within 4% of the volume's usual shape are "even": they all get the width
+   of the narrowest of them at full screen height, so none is taller than the screen. The band is
+   kept narrow so one tightly cropped page can't shrink the rest by much. Spreads and odd-shaped
+   pages (inserts, foldouts) keep the plain fit. */
+const EVEN_TOLERANCE = 0.04;
+function measureShapes() {
+  const ar = R.vol.sizes.map(s => (s && s[0] > 0 && s[1] > 0 ? s[0] / s[1] : 0));
+  const tall = ar.filter(a => a && a <= 1.05).sort((a, b) => a - b);
+  const mid = tall.length ? tall[tall.length >> 1] : 0;
+  R.even = ar.map(a => mid > 0 && a > 0 && a <= 1.05 && Math.abs(a / mid - 1) <= EVEN_TOLERANCE);
+  const shapes = ar.filter((a, i) => R.even[i]);
+  R.evenAr = shapes.length ? Math.min(...shapes) : 0;
+}
+function sizeStage() {
+  // clientHeight rounds to the nearest pixel and the stage can be a fraction of one shorter,
+  // so take the exact height rounded down: then no page is ever taller than the screen
+  const h = Math.min(stage.clientHeight, Math.floor(stage.getBoundingClientRect().height));
+  // in strip, keep the same spot in the current page while the pages above it change height
+  const kid = settings.mode === "strip" ? $(".strip", stage)?.children[R.page] : null;
+  const at = kid && kid.offsetHeight ? (stage.scrollTop - kid.offsetTop) / kid.offsetHeight : null;
+  stage.style.setProperty("--sh", h + "px");
+  stage.style.setProperty("--pw", Math.floor(h * R.evenAr) + "px");
+  if (at !== null) stage.scrollTop = kid.offsetTop + at * kid.offsetHeight;
+}
+
 function layout() {
   for (const opt of document.querySelectorAll("#bar .opt"))
     for (const a of opt.children) a.classList.toggle("on", settings[opt.dataset.key] === a.dataset.v);
   stage.className = "fit-" + settings.fit + (settings.lines === "off" ? " no-lines" : "");
+  const n = R.vol.pages;  // room for the longest page number this volume and layout can show
+  $("#pagenum").style.minWidth = (settings.mode === "double" ? `${n}-${n} / ${n}` : `${n} / ${n}`).length + "ch";
+  sizeStage();
   R.views = buildViews();
   R.view = Math.max(0, R.views.findIndex(v => v.includes(R.page)));
   render();
@@ -164,7 +200,11 @@ function pageImg(i, lazy) {
   im.alt = `page ${i + 1}`;
   im.draggable = false;
   const s = R.vol.sizes[i];
-  if (s && s[0]) { im.width = s[0]; im.height = s[1]; }
+  if (s && s[0] > 0 && s[1] > 0) {
+    im.width = s[0]; im.height = s[1];
+    im.style.setProperty("--ar", s[0] / s[1]);
+    im.className = R.even[i] ? "shaped even" : "shaped";
+  }
   if (lazy) im.loading = "lazy";
   im.src = `/page/${R.vol.id}/${i}`;
   return im;
@@ -179,7 +219,6 @@ function showPage(v) {
 
 /* strip: every page in one vertical column */
 function renderStrip() {
-  stage.style.setProperty("--sh", stage.clientHeight + "px");
   const col = document.createElement("div");
   col.className = "strip";
   for (let i = 0; i < R.vol.pages; i++) col.appendChild(pageImg(i, Math.abs(i - R.page) > 2));
@@ -198,7 +237,9 @@ stage.addEventListener("scroll", () => {
     if (p !== R.page) { R.page = R.view = p; showPage([p]); }
   });
 }, { passive: true });
-addEventListener("resize", () => { if (R.vol && settings.mode === "strip") stage.style.setProperty("--sh", stage.clientHeight + "px"); });
+// resize the pages whenever the reading area changes: window resizes, and the bar wrapping onto
+// another line (a long title or page number), which shrinks the stage without a window resize
+new ResizeObserver(() => { if (R.vol && !reader.classList.contains("hidden")) sizeStage(); }).observe(stage);
 
 function render() {
   if (settings.mode === "strip") return renderStrip();
