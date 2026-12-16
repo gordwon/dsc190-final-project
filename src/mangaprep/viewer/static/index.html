@@ -18,7 +18,7 @@ main { padding: 12px 16px 40px; }
 
 .thumbs { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
 .thumbs a { text-decoration: none; display: block; width: 120px; }
-.thumbs img { display: block; width: 120px; height: 170px; object-fit: contain; border: 1px solid #000; background: #fff; }
+.thumbs img { display: block; width: 120px; height: 170px; object-fit: contain; border: 1px solid #555; background: #fff; }
 .thumbs span { display: block; text-decoration: underline; }
 
 #reader { position: fixed; inset: 0; background: #fff; display: flex; flex-direction: column; }
@@ -31,12 +31,12 @@ main { padding: 12px 16px 40px; }
 #stage { flex: 1; min-height: 0; overflow: auto; outline: none; }
 .spread { display: flex; justify-content: center; align-items: flex-start; min-width: 100%; width: max-content; margin: 0 auto; }
 .spread.rtl { flex-direction: row-reverse; }
-.spread img { display: block; outline: 1px solid #000; outline-offset: -1px; user-select: none; }
+.spread img { display: block; outline: 1px solid #555; outline-offset: -1px; user-select: none; }
 .fit-height .spread { height: 100%; width: 100%; }
 .fit-height img { height: 100%; width: auto; max-width: 100%; object-fit: contain; }
 .fit-height .two img { max-width: 50%; }
 .strip { display: flex; flex-direction: column; align-items: center; }
-.strip img { display: block; outline: 1px solid #000; outline-offset: -1px; max-width: 100%; }
+.strip img { display: block; outline: 1px solid #555; outline-offset: -1px; max-width: 100%; }
 .fit-height .strip img { height: var(--sh); width: auto; object-fit: contain; }
 .fit-original .strip img { max-width: none; }
 .fit-width .spread { width: 100%; }
