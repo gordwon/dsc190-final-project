@@ -134,6 +134,7 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
 | `Space` / `Shift+Space` | Scroll down / up; the *scroll* slider sets how far (10–100% of the screen) |
 | `Home` `End` | First / last page |
 | `M` `D` `W` | Cycle layout / direction / fit |
+| `O` | Outlines around pages on / off |
 | `Esc` | Back to the volume page |
 
 With no path, `mangaprep-view` opens `scans/` if the current folder has one,
