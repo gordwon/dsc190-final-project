@@ -22,12 +22,14 @@ main { padding: 12px 16px 40px; }
 .thumbs span { display: block; text-decoration: underline; }
 
 #reader { position: fixed; inset: 0; background: #fff; display: flex; flex-direction: column; }
-#bar { padding: 6px 12px; border-bottom: 1px solid #000; display: flex; flex-wrap: wrap; gap: 4px 18px; white-space: nowrap;
-  /* graph paper, as in fastscan: an 8px grid, every fifth line a little darker */
+/* the bar along the top of every screen: graph paper, as in fastscan (an 8px grid, every fifth line a little darker) */
+#bar, .top { border-bottom: 1px solid #000;
   background-color: #fff;
   background-image: linear-gradient(#dedede 1px, transparent 1px), linear-gradient(90deg, #dedede 1px, transparent 1px),
                     linear-gradient(#ebebeb 1px, transparent 1px), linear-gradient(90deg, #ebebeb 1px, transparent 1px);
   background-size: 40px 40px, 40px 40px, 8px 8px, 8px 8px; }
+.top { margin: -12px -16px 0; padding: 8px 16px; }  /* full width, above the page's own padding */
+#bar { padding: 6px 12px; display: flex; flex-wrap: wrap; gap: 4px 18px; white-space: nowrap; }
 #bar .opt a { margin-left: 6px; }
 #bar input[type=range] { -webkit-appearance: none; appearance: none; width: 100px; height: 1px; margin: 0 6px;
   vertical-align: middle; background: #000; cursor: pointer; }
@@ -93,7 +95,7 @@ async function showLibrary() {
   const lib = await getJSON("/api/library");
   document.title = "mangaprep viewer";
   app.innerHTML = `
-    <div>mangaprep viewer</div>
+    <div class="top">mangaprep viewer</div>
     ${lib.series.length ? lib.series.map(s => `
       <h2>${esc(s.title)}</h2>
       <ul>${s.volumes.map(v => `<li><a href="#/vol/${v.id}">${esc(v.name)}</a>
@@ -108,7 +110,7 @@ async function showVolume(vid) {
   document.title = v.name;
   const link = (id, label) => id ? `<a href="#/vol/${id}">${label}</a>` : `<a class="off">${label}</a>`;
   app.innerHTML = `
-    <div><a href="#/">library</a> · ${link(v.prev, "prev volume")} · ${link(v.next, "next volume")}</div>
+    <div class="top"><a href="#/">library</a> · ${link(v.prev, "prev volume")} · ${link(v.next, "next volume")}</div>
     <h1>${esc(v.series.title)} / ${esc(v.name)} <span class="muted">· ${plural(v.pages, "page")}</span></h1>
     <div class="thumbs">${Array.from({ length: v.pages }, (_, i) =>
       `<a href="#/read/${v.id}/${i + 1}"><img loading="lazy" src="${thumb(v.id, i)}" alt=""><span>${i + 1}</span></a>`).join("")}</div>`;
