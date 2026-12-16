@@ -10,7 +10,7 @@ from typing import List, Optional
 import typer
 
 from .library import Library
-from .server import serve
+from .server import default_cache_dir, serve
 
 __all__ = ["Library", "serve", "launch", "app", "default_roots"]
 
@@ -22,7 +22,7 @@ def launch(roots: list[Path], host: str = "127.0.0.1", port: int = 8190, open_br
     httpd = None
     for p in ([port] + list(range(port + 1, port + 20)) if port else [0]):
         try:
-            httpd = serve(roots, host=host, port=p)
+            httpd = serve(roots, host=host, port=p, cache_dir=default_cache_dir())
             break
         except OSError:
             continue

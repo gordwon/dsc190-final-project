@@ -15,15 +15,18 @@ the server never maps a URL to a filesystem path.
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
+import struct
 import threading
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from natsort import natsorted
-from PIL import Image
+from PIL import Image, ImageOps
 
 from ..io_handler import IMAGE_EXTS
 
@@ -71,6 +74,81 @@ def _pdf_plan(page) -> tuple[str, int, int, int]:
     zoom = min(RENDER_DPI / 72, RENDER_MAX_SIDE / max(pw, ph, 1))
     box = (page.rect * _pdf_module().Matrix(zoom, zoom)).irect  # the size get_pixmap will give
     return "render", 0, max(1, box.width), max(1, box.height)
+
+
+def _decode(data: bytes, width: int, exif: bool = False) -> Image.Image:
+    """Decode image bytes; a JPEG is decoded at the smallest 1/2, 1/4 or 1/8 scale that is
+    still at least `width` wide, which is several times faster than a full decode. With exif,
+    the picture is turned the way its EXIF orientation says (as a browser shows an image file;
+    PDFs ignore it)."""
+    im = Image.open(io.BytesIO(data))
+    if im.format == "JPEG":
+        turned = exif and _orientation(im) in (5, 6, 7, 8)  # then width is the height
+        im.draft(im.mode if im.mode in ("L", "RGB") else "RGB", (1, width) if turned else (width, 1))
+    im.load()
+    return ImageOps.exif_transpose(im) if exif and _orientation(im) not in (0, 1) else im
+
+
+def _orientation(im: Image.Image) -> int:
+    try:
+        return int(im.getexif().get(0x0112, 1))
+    except Exception:
+        return 1
+
+
+def _stored_image(doc, xref: int) -> tuple[str, bytes, str, tuple[int, int]] | None:
+    """A PDF image's stored bytes, in a form that decodes without PyMuPDF (so outside its lock):
+    ("encoded", JPEG or PNG file bytes, mode, size) or ("pixels", zlib data, mode, size).
+    Scans are usually a JPEG, or Flate with PNG predictors, which is exactly a PNG's image data.
+    None for anything else (masks, other filters, colour spaces, bit depths): use a Pixmap."""
+    def key(k: str) -> tuple[str, str]:
+        return doc.xref_get_key(xref, k)
+
+    if any(key(k)[0] != "null" for k in ("SMask", "Mask", "Decode")) or key("ImageMask")[1] == "true":
+        return None
+    filt, cs = key("Filter"), key("ColorSpace")
+    if filt[0] != "name" or cs not in (("name", "/DeviceGray"), ("name", "/DeviceRGB")):
+        return None
+    colors, mode = (1, "L") if cs[1] == "/DeviceGray" else (3, "RGB")
+    try:
+        w, h = int(key("Width")[1]), int(key("Height")[1])
+    except ValueError:
+        return None
+    if filt[1] == "/DCTDecode":
+        return "encoded", doc.xref_stream_raw(xref), mode, (w, h)
+    if filt[1] != "/FlateDecode" or key("BitsPerComponent")[1] != "8":
+        return None
+    dp = key("DecodeParms")
+    if dp[0] not in ("null", "dict"):
+        return None  # given by reference (or as an array): can't be read reliably here
+    parms = dp[1] if dp[0] == "dict" else ""
+    p = {k: int(v) for k, v in re.findall(r"/(Predictor|Colors|Columns|BitsPerComponent)\s+(\d+)", parms)}
+    raw = doc.xref_stream_raw(xref)
+    if p.get("Predictor", 1) == 1:
+        return "pixels", raw, mode, (w, h)
+    if p["Predictor"] >= 10 and p.get("Colors", 1) == colors and p.get("Columns", 1) == w \
+            and p.get("BitsPerComponent", 8) == 8:
+        return "encoded", _png(w, h, colors, raw), mode, (w, h)
+    return None
+
+
+def _pixmap_image(mod, doc, xref: int) -> Image.Image:
+    """A PDF image decoded by PyMuPDF (call with the PDF lock held), as grey or RGB."""
+    pix = mod.Pixmap(doc, xref)
+    if pix.alpha or pix.n - pix.alpha not in (1, 3):
+        pix = mod.Pixmap(mod.csRGB, pix)
+        if pix.alpha:
+            pix = mod.Pixmap(pix, 0)
+    return Image.frombytes("L" if pix.n == 1 else "RGB", (pix.width, pix.height), pix.samples)
+
+
+def _png(w: int, h: int, colors: int, idat: bytes) -> bytes:
+    """A PNG file around zlib data of PNG-filtered rows (what Flate with predictors >= 10 stores)."""
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 0 if colors == 1 else 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
 
 
 def _id(text: str) -> str:
@@ -182,6 +260,12 @@ class Library:
     def _volume_for(self, path: Path, parent: str, warnings: list[str]) -> Volume | None:
         try:
             mtime = path.stat().st_mtime
+            if path.is_dir():
+                # a page rewritten in place leaves the folder's own time alone: take the newest file,
+                # so a re-processed volume is never shown (or cached) as it was
+                for e in os.scandir(path):
+                    if e.is_file() and Path(e.name).suffix.lower() in IMAGE_EXTS:
+                        mtime = max(mtime, e.stat().st_mtime)
         except OSError:
             return None
         cached = self._cache.get(path)
@@ -287,6 +371,52 @@ class Library:
             finally:
                 doc.close()
 
+    def page_image(self, vol: Volume, index: int, width: int) -> Image.Image:
+        """One page decoded as a PIL image at least `width` pixels wide where the page allows
+        (it may be wider; the caller scales it). Cheaper than page_bytes for display: JPEGs
+        decode at a reduced scale, PDF scans skip the PNG re-encode, and rendered PDF pages
+        render straight at the size asked for."""
+        name = vol.pages[index]
+        if vol.kind in ("dir", "zip"):
+            if vol.kind == "dir":
+                data = (vol.path / name).read_bytes()
+            else:
+                with zipfile.ZipFile(vol.path) as zf:
+                    data = zf.read(name)
+            return _decode(data, width, exif=True)
+        mod = _pdf_module()
+        with self._pdf_lock:  # PyMuPDF is not thread-safe: keep only its own work in here
+            doc = mod.open(vol.path)
+            try:
+                page = doc[int(name)]
+                plans = vol.plans
+                how, xref, w, _h = plans[index] if plans and len(plans) == len(vol.pages) else _pdf_plan(page)
+                if how == "render":
+                    zoom = min(w, width) / page.rect.width
+                    pix = page.get_pixmap(matrix=mod.Matrix(zoom, zoom), alpha=False)
+                    return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                stored = _stored_image(doc, xref)  # the bytes only: decoded below, outside the lock
+                if stored is None:
+                    return _pixmap_image(mod, doc, xref)
+            finally:
+                doc.close()
+        kind, data, mode, size = stored
+        try:
+            if kind == "pixels":
+                px = zlib.decompress(data)
+                if len(px) != size[0] * size[1] * len(mode):
+                    raise ValueError("unexpected stream length")
+                return Image.frombuffer(mode, size, px, "raw", mode, 0, 1)
+            return _decode(data, width)
+        except (zlib.error, OSError, ValueError, SyntaxError):
+            # a damaged stream that MuPDF still reads (it is lenient): let it
+            with self._pdf_lock:
+                doc = mod.open(vol.path)
+                try:
+                    return _pixmap_image(mod, doc, xref)
+                finally:
+                    doc.close()
+
     def page_sizes(self, vol: Volume) -> list[tuple[int, int]]:
         """(width, height) per page, cached: from image headers, or for PDFs from
         each page's plan (which is cached too, so serving pages needs no second look)."""
@@ -310,12 +440,13 @@ class Library:
             try:
                 for name in vol.pages:
                     try:
+                        # header only; a picture turned by its EXIF orientation is shown turned
                         if zf is not None:
-                            with zf.open(name) as fh, Image.open(fh) as im:  # header only
-                                sizes.append(im.size)
+                            with zf.open(name) as fh, Image.open(fh) as im:
+                                sizes.append(im.size[::-1] if _orientation(im) in (5, 6, 7, 8) else im.size)
                         else:
                             with Image.open(vol.path / name) as im:
-                                sizes.append(im.size)
+                                sizes.append(im.size[::-1] if _orientation(im) in (5, 6, 7, 8) else im.size)
                     except Exception:
                         sizes.append((0, 0))
             finally:

@@ -196,6 +196,13 @@ and the current folder otherwise. PDFs show every page: scanned pages as their
 original images, and text pages (light novels, for example) rendered as they
 look.
 
+Pages are sent at the size they are shown on your screen, as high-quality
+JPEGs, and the next few are prepared and decoded ahead, so turning a page is
+instant. Fit *original* always shows the untouched file. Prepared pages are
+kept in `~/.cache/mangaprep/pages` (at most 1 GB, oldest removed first) so
+volumes you have opened before load instantly after a restart; delete the
+folder any time.
+
 Options: `--port` (default 8190), `--no-browser`, `--host` (keep the default
 `127.0.0.1` unless you mean to share the library on your network). PDFs need
 the `pdf` extra.
