@@ -22,7 +22,12 @@ main { padding: 12px 16px 40px; }
 .thumbs span { display: block; text-decoration: underline; }
 
 #reader { position: fixed; inset: 0; background: #fff; display: flex; flex-direction: column; }
-#bar { padding: 6px 12px; border-bottom: 1px solid #000; display: flex; flex-wrap: wrap; gap: 4px 18px; white-space: nowrap; }
+#bar { padding: 6px 12px; border-bottom: 1px solid #000; display: flex; flex-wrap: wrap; gap: 4px 18px; white-space: nowrap;
+  /* very light grey graph paper, as in fastscan: an 8px grid, every fifth line a little darker */
+  background-color: #f7f7f7;
+  background-image: linear-gradient(#dedede 1px, transparent 1px), linear-gradient(90deg, #dedede 1px, transparent 1px),
+                    linear-gradient(#ebebeb 1px, transparent 1px), linear-gradient(90deg, #ebebeb 1px, transparent 1px);
+  background-size: 40px 40px, 40px 40px, 8px 8px, 8px 8px; }
 #bar .opt a { margin-left: 6px; }
 #bar input[type=range] { -webkit-appearance: none; appearance: none; width: 100px; height: 1px; margin: 0 6px;
   vertical-align: middle; background: #000; cursor: pointer; }
