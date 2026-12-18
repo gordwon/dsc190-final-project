@@ -58,6 +58,17 @@ def test_bad_input_exits_nonzero(tmp_path: Path) -> None:
     assert res.exit_code != 0
 
 
+def test_two_up_options(tmp_path: Path) -> None:
+    inp = make_input(tmp_path)
+    res = runner.invoke(app, ["--help"])
+    assert "--two-up" in res.stdout
+    # No lid on these pages: each scan holds one page, processed as usual.
+    res = runner.invoke(app, [str(inp), "--two-up", "--dry-run", "--workers", "1"])
+    assert res.exit_code == 0, res.stdout + res.stderr
+    res = runner.invoke(app, [str(inp), "--two-up", "--two-up-first", "middle", "--dry-run"])
+    assert res.exit_code != 0
+
+
 def test_dewarp_flag(tmp_path: Path) -> None:
     res = runner.invoke(app, ["--help"])
     assert "--dewarp" in res.stdout

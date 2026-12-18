@@ -860,28 +860,22 @@ def page_edge_angle(mask: np.ndarray, box: Box) -> tuple[float | None, tuple[str
     return float(np.sum(v[:, 0] * v[:, 1]) / np.sum(v[:, 1])), tuple(sides)
 
 
-def find_page(
-    img_small: np.ndarray,
-    *,
-    min_area: float = 0.08,
-    max_area: float = 0.97,
-    tol: float = 8.0,
-) -> PageFind | None:
-    """Find a physical page against a uniform scanner lid or bed.
+def lid_color(
+    img_small: np.ndarray, tol: float = 8.0, lab: np.ndarray | None = None,
+) -> tuple[tuple[float, float, float], float] | None:
+    """The scanner lid's Lab color and a matching tolerance, or None.
 
-    The background color is the most common color along the image border; it
-    must be uniform and near-neutral (white or gray lid, black bed) and cover
-    a fair share of the border. The page is then the largest region that is
-    not border-connected background, wherever it lies on the glass and however
-    little of it the page covers. Returns None when there is no clear lid
-    (already-cropped pages, phone shots on textured tables, white paper on a
-    white lid), so callers can fall back to content-based cropping.
+    The lid is the most common color along the image border; it must be
+    uniform and near-neutral (white or gray lid, black bed) and cover a fair
+    share of the border. `lab` may pass in `_lab_star(img_small)` if the
+    caller already has it.
     """
     bgr = _as_bgr(img_small)
     h, w = bgr.shape[:2]
     if h < 40 or w < 40:
         return None
-    lab = _lab_star(bgr)
+    if lab is None:
+        lab = _lab_star(bgr)
     strip = max(2, int(round(min(h, w) * 0.01)))
     border = np.concatenate([
         lab[:strip].reshape(-1, 3), lab[-strip:].reshape(-1, 3),
@@ -910,6 +904,36 @@ def find_page(
     # lid dominates; paper touching the scan edge must not inflate it.
     noise = float(np.median(np.linalg.norm(border[near] - bg, axis=1)))
     tol = float(np.clip(1.5 + 4.0 * noise, 2.5, tol))
+    return bg_lab, tol
+
+
+def find_page(
+    img_small: np.ndarray,
+    *,
+    min_area: float = 0.08,
+    max_area: float = 0.97,
+    tol: float = 8.0,
+) -> PageFind | None:
+    """Find a physical page against a uniform scanner lid or bed.
+
+    The background color is the most common color along the image border; it
+    must be uniform and near-neutral (white or gray lid, black bed) and cover
+    a fair share of the border. The page is then the largest region that is
+    not border-connected background, wherever it lies on the glass and however
+    little of it the page covers. Returns None when there is no clear lid
+    (already-cropped pages, phone shots on textured tables, white paper on a
+    white lid), so callers can fall back to content-based cropping.
+    """
+    bgr = _as_bgr(img_small)
+    h, w = bgr.shape[:2]
+    if h < 40 or w < 40:
+        return None
+    lab = _lab_star(bgr)
+    lid = lid_color(bgr, tol, lab)
+    if lid is None:
+        return None
+    bg_lab, tol = lid
+    bg = np.asarray(bg_lab, np.float32)
 
     mask = page_mask(bgr, bg_lab, tol)
     area = float(mask.mean())

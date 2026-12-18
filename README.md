@@ -44,6 +44,26 @@ sheet are never joined. Use `--join 4-5` or `--no-join 4-5` to override
 detection, and `--join-parity odd` for books whose facing pairs start on odd
 pages.
 
+### Two pages per scan
+
+Loose sheets can go on the glass two at a time, side by side with a strip of
+lid between them, to halve the number of scans. With `--two-up`, mangaprep
+cuts each scan between the two pages and handles each one exactly like a
+one-page scan: found against the lid, straightened, cropped, and cleaned.
+Speed and output match scanning each page on its own.
+
+```bash
+mangaprep two-up.pdf --rotate 270 --two-up --cbz -o volume
+```
+
+Flip both sheets together, so one scan holds pages that are two apart and the
+next holds their backs: scan 1 = pages 1 and 3, scan 2 = pages 2 and 4, scan 3
+= pages 5 and 7, and so on. mangaprep puts them back in page order. The left
+page (after `--rotate`) comes first; use `--two-up-first right` if you put
+the earlier page on the right, and `--two-up-order sequential` if each scan
+holds two consecutive pages instead. Keep both pages fully on the glass:
+anything past the edge of the glass is not scanned.
+
 ### Pages in the corner of the glass
 
 A small page laid sideways in the corner of a letter-size scan, with the white
@@ -150,7 +170,9 @@ cover scan placed before the pages; repeat, outside first), `--jacket-rotate`,
 `--join-spreads` (join facing pages that bleed into the binding),
 `--dewarp` (flatten pages curled at the binding and undo phone-photo
 perspective, from the page outline; off by default), `--join 4-5`
-and `--no-join 4-5` (force or block a join), `--join-parity even|odd|any`.
+and `--no-join 4-5` (force or block a join), `--join-parity even|odd|any`,
+`--two-up` (two pages side by side on each scan), `--two-up-first left|right`,
+`--two-up-order interleave|sequential`.
 PDFs of right-to-left books are marked right to left, so two-page views in PDF
 readers show spreads in the right order.
 

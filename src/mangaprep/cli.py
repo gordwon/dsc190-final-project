@@ -61,6 +61,9 @@ def main(
     join: list[str] = typer.Option(None, "--join", help="Always join these pages, e.g. 4-5"),
     no_join: list[str] = typer.Option(None, "--no-join", help="Never join this pair (4-5) or page (4)"),
     join_parity: str = typer.Option("even", "--join-parity", help="Facing pages start on even (2-3, 4-5) or odd pages, or any"),
+    two_up: bool = typer.Option(False, "--two-up/--no-two-up", help="Two pages side by side on each scan: cut them apart and put them in page order"),
+    two_up_first: str = typer.Option("left", "--two-up-first", help="Which page of a two-up scan comes first: left|right (after --rotate)"),
+    two_up_order: str = typer.Option("interleave", "--two-up-order", help="interleave: scan pairs hold pages two apart (1+3, then 2+4); sequential: each scan holds consecutive pages (1+2)"),
     dewarp: bool = typer.Option(False, "--dewarp/--no-dewarp", help="Flatten curled pages and undo perspective, traced from the page outline against the lid or table"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Analyze and print plan; write nothing"),
     debug_vis: bool = typer.Option(False, "--debug-vis", help="Write debug visualizations"),
@@ -86,6 +89,12 @@ def main(
     if jacket_rotate is not None and jacket_rotate not in {0, 90, 180, 270}:
         raise typer.BadParameter("--jacket-rotate must be 0, 90, 180, or 270")
     join_parity_n = join_parity.lower()
+    two_up_first_n = two_up_first.lower()
+    if two_up_first_n not in {"left", "right"}:
+        raise typer.BadParameter("--two-up-first must be left or right")
+    two_up_order_n = two_up_order.lower()
+    if two_up_order_n not in {"interleave", "sequential"}:
+        raise typer.BadParameter("--two-up-order must be interleave or sequential")
     if join_parity_n not in {"even", "odd", "any"}:
         raise typer.BadParameter("--join-parity must be even, odd, or any")
 
@@ -128,6 +137,9 @@ def main(
         join=list(join or []),
         no_join=list(no_join or []),
         join_parity=join_parity_n,
+        two_up=two_up,
+        two_up_first=two_up_first_n,
+        two_up_order=two_up_order_n,
         dewarp=dewarp,
     )
     try:
