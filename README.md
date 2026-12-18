@@ -196,7 +196,10 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
 - **Volume page:** every page as a numbered thumbnail, so a bad crop or a
   missed page stands out. Click one to open it.
 - **Reader:** single page, double page, or strip (every page in one column
-  you scroll through). Right to left by default (switch to left to right for
+  you scroll through). In strip, every page of the volume is fetched as soon as it
+  opens, nearest pages first, with a progress line under the bar, so nothing
+  loads as you scroll (`preload: near` in the bar, or `P`, goes back to
+  loading pages as they come near). Right to left by default (switch to left to right for
   western comics). In double layout the first page stands alone, and wide
   pages such as unsplit spreads or jackets get the whole screen. Fit height,
   fit width, or original size. In fit height, pages of the volume's usual shape
