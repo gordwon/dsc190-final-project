@@ -69,6 +69,7 @@ main { padding: 4px 16px 16px; }
     <span class="opt" data-key="mode">layout:<a data-v="single">single</a><a data-v="double">double</a><a data-v="strip">strip</a></span>
     <span class="opt" data-key="dir">direction:<a data-v="rtl">rtl</a><a data-v="ltr">ltr</a></span>
     <span class="opt" data-key="fit">fit:<a data-v="height">height</a><a data-v="width">width</a><a data-v="original">original</a></span>
+    <span class="opt" data-key="quality" title="full: the original scans, as sharp as the files allow when you zoom in (q)">quality:<a data-v="screen">screen</a><a data-v="full">full</a></span>
     <span class="opt" data-key="lines">outlines:<a data-v="on">on</a><a data-v="off">off</a></span>
     <label>scroll:<input type="range" id="spacesel" min="10" max="100" step="5"><span id="spaceval"></span></label>
   </div>
@@ -79,7 +80,7 @@ main { padding: 4px 16px 16px; }
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const settings = Object.assign({ mode: "single", dir: "rtl", fit: "height", lines: "on", space: 50 },
+const settings = Object.assign({ mode: "single", dir: "rtl", fit: "height", quality: "screen", lines: "on", space: 50 },
   (() => { try { return JSON.parse(localStorage.getItem("mp:settings")) || {}; } catch { return {}; } })());
 const saveSettings = () => { try { localStorage.setItem("mp:settings", JSON.stringify(settings)); } catch {} };
 const thumb = (vid, n = 0, w = 240) => `/thumb/${vid}/${n}?w=${w}`;
@@ -197,7 +198,9 @@ function layout() {
 
 /* Pages are fetched at the width they are shown (in device pixels), rounded up to a step the
    server shares, as a JPEG the server makes, caches and reads ahead. That is a small fraction of
-   the original file, and looks the same on screen. Fit original gets the untouched file. */
+   the original file, and looks the same on screen until you zoom in. Quality full (and fit
+   original) gets the untouched file instead, at full resolution, so zooming in shows every detail;
+   text-only PDF pages are rendered extra sharp for it. */
 const STEP = 128;
 function shownWidth(i, two) {
   const W = stage.clientWidth / (two ? 2 : 1), H = parseFloat(stage.style.getPropertyValue("--sh")) || stage.clientHeight;
@@ -206,14 +209,16 @@ function shownWidth(i, two) {
   return Math.min(4096, Math.ceil(css * devicePixelRatio / STEP) * STEP);
 }
 const knownSize = i => { const s = R.vol.sizes[i]; return !!(s && s[0] > 0 && s[1] > 0); };
+const fullQuality = () => settings.quality === "full" || settings.fit === "original";
 function pageSrc(i, two) {
   const base = `/page/${R.vol.id}/${i}`;
+  if (settings.quality === "full") return `${base}?full=1&v=${R.vol.v}`;
   // a page of unknown size can't be sized ahead of time: send the original, never a blurry guess
   return settings.fit === "original" || !knownSize(i) ? base : `${base}?w=${shownWidth(i, two)}&v=${R.vol.v}`;
 }
 // after the window grows, fetch sharper copies of the pages on screen (the old ones stay up meanwhile)
 function sharpen() {
-  if (settings.fit === "original" || !R.vol || reader.classList.contains("hidden")) return;
+  if (fullQuality() || !R.vol || reader.classList.contains("hidden")) return;
   for (const im of stage.querySelectorAll("img")) {
     if (!knownSize(+im.dataset.i)) continue;  // already the original
     const two = !!im.closest(".two"), w = shownWidth(+im.dataset.i, two);
@@ -249,7 +254,7 @@ function pageImg(i, lazy, two = false) {
   im.draggable = false;
   im.decoding = "async";
   im.dataset.i = i;
-  im.dataset.w = settings.fit === "original" ? 1e9 : shownWidth(i, two);
+  im.dataset.w = fullQuality() ? 1e9 : shownWidth(i, two);
   const s = R.vol.sizes[i];
   if (s && s[0] > 0 && s[1] > 0) {
     im.width = s[0]; im.height = s[1];
@@ -364,6 +369,7 @@ document.addEventListener("keydown", e => {
   else if (k === "m") setSetting("mode", { single: "double", double: "strip", strip: "single" }[settings.mode]);
   else if (k === "d") setSetting("dir", rtl ? "ltr" : "rtl");
   else if (k === "w") setSetting("fit", { height: "width", width: "original", original: "height" }[settings.fit]);
+  else if (k === "q") setSetting("quality", settings.quality === "full" ? "screen" : "full");
   else if (k === "o") setSetting("lines", settings.lines === "on" ? "off" : "on");
   else if (k === "escape") location.hash = `#/vol/${R.vol.id}`;
   else return;

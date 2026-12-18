@@ -84,6 +84,12 @@ def test_pdf_shows_every_page(tmp_path: Path) -> None:
         assert im.size == sizes[0]
     data, ext = lib.page_bytes(vol, 3)
     assert ext == ".jpg" and data == scan.read_bytes()
+    # full quality: text pages are rendered sharper (300 dpi), scans are still the stored image
+    data, ext = lib.page_bytes(vol, 0, full=True)
+    with Image.open(__import__("io").BytesIO(data)) as im:
+        assert im.size[0] == pytest.approx(300 * 300 / 72, abs=2) and im.size[0] > sizes[0][0]
+    data, ext = lib.page_bytes(vol, 3, full=True)
+    assert ext == ".jpg" and data == scan.read_bytes()
 
 
 def test_default_roots_prefers_scans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -186,6 +192,16 @@ def test_display_pages_are_screen_sized_jpegs(server: str) -> None:
     # the same page again comes from the cache, byte for byte
     a = _get(f"{server}/page/{other['id']}/{wide}?w=100").read()
     assert a == _get(f"{server}/page/{other['id']}/{wide}?w=100").read()
+
+
+def test_full_quality_pages_are_the_original_files(server: str, library_dir: Path) -> None:
+    lib = json.load(_get(server + "/api/library"))
+    other = next(s for s in lib["series"] if s["title"] == "Other Series")["volumes"][0]
+    vol = json.load(_get(f"{server}/api/volume/{other['id']}"))
+    r = _get(f"{server}/page/{other['id']}/0?full=1&v={vol['v']}")
+    assert r.read() == (library_dir / "Other Series" / "03" / "1.jpg").read_bytes()
+    assert "immutable" in r.headers["Cache-Control"]
+    assert r.headers["ETag"] != _get(f"{server}/page/{other['id']}/0").headers["ETag"]
 
 
 def test_display_handles_every_pdf_page_kind(tmp_path: Path) -> None:

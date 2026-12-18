@@ -5,6 +5,8 @@ Routes:
   GET /api/library              series, volumes and page counts (rescans)
   GET /api/volume/<vid>         one volume with page sizes and neighbours
   GET /page/<vid>/<n>           page image (n starts at 0), the original file
+  GET /page/<vid>/<n>?full=1    the original file, with text-only PDF pages rendered extra sharp
+                                (the reader's "quality: full", for zooming in)
   GET /page/<vid>/<n>?w=1200    the page as a JPEG at most that wide (for the screen), cached
                                 and read ahead; with &v=<version> the browser may keep it
   GET /thumb/<vid>/<n>?w=320    JPEG thumbnail, cached in memory
@@ -401,7 +403,8 @@ def make_handler(app: ViewerApp):
                         width = min(THUMB_WIDTHS, key=lambda w: abs(w - req))
                     else:
                         width = display_width(q.get("w", [None])[0])  # 0: the original file
-                    etag = f'"{vol.id}-{n}-{int(vol.mtime)}-{width}-{DISPLAY_FORMAT}"'
+                    full = not width and parts[0] == "page" and q.get("full", [""])[0] == "1"
+                    etag = f'"{vol.id}-{n}-{int(vol.mtime)}-{width}{"-full" if full else ""}-{DISPLAY_FORMAT}"'
                     # a URL that names the file's version never changes, so the browser may keep it
                     versioned = q.get("v", [None])[0] == str(int(vol.mtime))
                     cache = {"ETag": etag,
@@ -423,7 +426,7 @@ def make_handler(app: ViewerApp):
                             app.thumbs.put(key, body)
                         self._send(200, body, "image/jpeg", cache)
                     else:
-                        data, ext = app.library.page_bytes(vol, n)
+                        data, ext = app.library.page_bytes(vol, n, full=full)
                         body, ctype = to_browser_image(data, ext)
                         self._send(200, body, ctype, cache)
                 else:
