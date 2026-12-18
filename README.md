@@ -180,7 +180,7 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
   don't make the page edges shift as you read. Pages have a thin grey edge so
   crops are easy to judge (`O` turns it off).
 
-![A joined two-page spread in the reader](docs/img/viewer_spread.jpg)
+![A joined two-page spread in the reader](docs/img/viewer_reader.jpg)
 
 | Key | Action |
 |---|---|
