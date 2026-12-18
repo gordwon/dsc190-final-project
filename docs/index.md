@@ -128,7 +128,7 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
   don't make the page edges shift as you read. Pages have a thin grey edge so
   crops are easy to judge (`O` turns it off).
 
-![A joined two-page spread in the reader](img/viewer_spread.jpg)
+![A joined two-page spread in the reader](img/viewer_reader.jpg)
 
 | Key | Action |
 |---|---|
@@ -296,5 +296,9 @@ color kept on color pages.
 
 ## GitHub Pages
 
-This docs site is served from `docs/`. Enable **Settings → Pages → Deploy from a
-branch → main → /docs**.
+This docs site is served from `docs/` at
+<https://gordwon.github.io/dsc190-final-project/>. To set it up, choose
+**Settings → Pages → Build and deployment → Source: Deploy from a branch**, then
+branch **main** and folder **/docs**. GitHub builds the Markdown with Jekyll on
+every push to `main`; there is no workflow or `_config.yml` to maintain, and
+links to `.md` files are turned into links to the built pages.

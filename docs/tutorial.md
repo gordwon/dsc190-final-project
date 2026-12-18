@@ -128,7 +128,8 @@ uv run mangaprep-view volume01.cbz
 
 Every page shows as a thumbnail, so a bad crop or a missed page stands out.
 Click one to open it. Right to left is the default. The bar at the top
-switches layout (single, double, strip), direction and fit.
+switches layout (single, double, strip), direction, fit, and the thin outline
+around each page (`O` toggles it). Your choices are remembered.
 
 ## 5. Fix common problems
 
