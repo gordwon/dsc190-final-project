@@ -36,6 +36,8 @@ SKIP_DIRS = {"debug", "__MACOSX", "node_modules"}
 MAX_DEPTH = 6
 RENDER_DPI = 150         # rendered PDF pages: at most this sharp...
 RENDER_MAX_SIDE = 2000   # ...and at most this many pixels on the long side
+FULL_RENDER_DPI = 300    # rendered PDF pages in full quality (for zooming in): this sharp...
+FULL_RENDER_MAX_SIDE = 6000  # ...up to this many pixels on the long side
 
 _VOL_RE = re.compile(r"(?i)(?:^|[\s._\-\[(])(?:v|vol|volume|tome|t|ln)[\s._\-]*(\d+(?:\.\d+)?)")  # ln: light novel
 _CH_RE = re.compile(r"(?i)(?:^|[\s._\-\[(])(?:c|ch|chap|chapter)[\s._\-]*(\d+(?:\.\d+)?)")
@@ -339,8 +341,9 @@ class Library:
 
     # -- pages --------------------------------------------------------------
 
-    def page_bytes(self, vol: Volume, index: int) -> tuple[bytes, str]:
-        """Raw bytes and file extension of one page."""
+    def page_bytes(self, vol: Volume, index: int, full: bool = False) -> tuple[bytes, str]:
+        """Raw bytes and file extension of one page. With full, a PDF page that has to be
+        rendered (not a scan) is rendered at FULL_RENDER_DPI, sharp enough to zoom into."""
         name = vol.pages[index]
         if vol.kind == "dir":
             p = vol.path / name
@@ -357,7 +360,11 @@ class Library:
                 plan = plans[index] if plans and len(plans) == len(vol.pages) else _pdf_plan(page)
                 how, xref, w, _h = plan
                 if how == "render":
-                    zoom = w / page.rect.width
+                    if full:
+                        pw, ph = page.rect.width, page.rect.height
+                        zoom = max(w / pw, min(FULL_RENDER_DPI / 72, FULL_RENDER_MAX_SIDE / max(pw, ph, 1)))
+                    else:
+                        zoom = w / page.rect.width
                     pix = page.get_pixmap(matrix=mod.Matrix(zoom, zoom), alpha=False)
                     return pix.tobytes("png"), ".png"
                 raw = doc.extract_image(xref)
