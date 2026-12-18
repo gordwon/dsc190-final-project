@@ -61,6 +61,7 @@ def main(
     join: list[str] = typer.Option(None, "--join", help="Always join these pages, e.g. 4-5"),
     no_join: list[str] = typer.Option(None, "--no-join", help="Never join this pair (4-5) or page (4)"),
     join_parity: str = typer.Option("even", "--join-parity", help="Facing pages start on even (2-3, 4-5) or odd pages, or any"),
+    dewarp: bool = typer.Option(False, "--dewarp/--no-dewarp", help="Flatten curled pages and undo perspective, traced from the page outline against the lid or table"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Analyze and print plan; write nothing"),
     debug_vis: bool = typer.Option(False, "--debug-vis", help="Write debug visualizations"),
     version: bool = typer.Option(False, "--version", callback=version_callback, is_eager=True, help="Show version"),
@@ -127,6 +128,7 @@ def main(
         join=list(join or []),
         no_join=list(no_join or []),
         join_parity=join_parity_n,
+        dewarp=dewarp,
     )
     try:
         result = run(cfg)

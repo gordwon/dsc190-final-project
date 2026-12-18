@@ -147,7 +147,9 @@ paper snap), `--edge-trim` (safety trim percent), `--no-page-detect`
 rotated 90° clockwise and needs `270`), `--jacket FILE` (dust jacket or
 cover scan placed before the pages; repeat, outside first), `--jacket-rotate`,
 `--cover/--no-cover` (cut the front cover out of the first jacket),
-`--join-spreads` (join facing pages that bleed into the binding), `--join 4-5`
+`--join-spreads` (join facing pages that bleed into the binding),
+`--dewarp` (flatten pages curled at the binding and undo phone-photo
+perspective, from the page outline; off by default), `--join 4-5`
 and `--no-join 4-5` (force or block a join), `--join-parity even|odd|any`.
 PDFs of right-to-left books are marked right to left, so two-page views in PDF
 readers show spreads in the right order.

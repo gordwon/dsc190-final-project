@@ -22,6 +22,7 @@ import numpy as np
 from PIL import Image
 from tqdm import tqdm
 
+from .dewarp import Warp, apply_warp, find_sheet, find_warp
 from .color import VolumeProfile, classify_page, compute_page_stats, compute_profile, normalize
 from .geometry import Box, PageFind, content_box, content_skew, downscale, estimate_skew, find_gutter_x, find_page, inscribed_box, is_spread, page_mask, rotate_90, rotate_keep_size, split_spread, trim_borders
 from .io_handler import InputError, open_input, write_cbz, write_folder, write_pdf
@@ -69,6 +70,7 @@ class Config:
     join: list[str] = field(default_factory=list)  # forced joins, "4-5"
     no_join: list[str] = field(default_factory=list)  # vetoes, "4-5" or "4"
     join_parity: str = "even"  # facing pairs start on even (2-3, 4-5) or odd pages
+    dewarp: bool = False  # flatten curled pages and undo perspective from the page outline
 
 
 # Skew below this many degrees is not worth a resample.
@@ -96,6 +98,8 @@ class PageAnalysis:
     fill: tuple[int, int, int] | None = None  # deskew fill (lid color)
     kind: str = "page"  # page | jacket
     edge_ink: tuple[float, float] = (0.0, 0.0)  # ink along (left, right) edges of the crop
+    warp: dict | None = None  # Warp.to_dict() at full resolution when the page was dewarped
+    warp_skip: str = ""  # why a distorted page was left to plain deskew
 
 
 @dataclass
@@ -219,7 +223,21 @@ def _analyze_one(args: tuple[int, str, dict[str, Any], str]) -> dict[str, Any]:
         det, dscale = downscale(img, 2000)
         page = find_page(det)
         if page is not None:
+            if cfg.dewarp:
+                pmask = page_mask(det, page.bg_lab, page.tol)
+                why: dict = {}
+                warp = find_warp(pmask, why)
+                if warp is not None:
+                    return _analyze_warped_page(i, path, det, pmask, dscale, warp, page.bg_bgr, cfg)
+                return _analyze_found_page(i, path, img, det, dscale, page, cfg, max_angle) | {"warp_skip": why.get("skip", "")}
             return _analyze_found_page(i, path, img, det, dscale, page, cfg, max_angle)
+        if cfg.dewarp:
+            # No uniform lid: a page photographed on a table.
+            sheet = find_sheet(det)
+            if sheet is not None:
+                warp = find_warp(sheet[0])  # off a table: a skip falls back to content cropping
+                if warp is not None:
+                    return _analyze_warped_page(i, path, det, sheet[0], dscale, warp, sheet[1], cfg)
     small, scale = downscale(img, 1400)
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
     aspect = w / max(1, h)
@@ -371,6 +389,76 @@ def _analyze_found_page(
     }
 
 
+def _analyze_warped_page(
+    i: int, path: Path, det: np.ndarray, mask: np.ndarray, dscale: float,
+    warp: Warp, fill: tuple[int, int, int], cfg: Config,
+) -> dict[str, Any]:
+    """Analysis for a page whose outline is curled or in perspective.
+
+    The page is flattened onto an upright rectangle from its outline, so the
+    paper is straight by construction. The print can still sit slightly
+    rotated on the paper, so the panel borders of the flattened page decide a
+    final small rotation, as in the plain deskew path; both happen in one
+    resample at render time. Everything else (crop, tone, mode, spreads) is
+    measured on the flattened page, and `content`/`gutter_x` are in its frame.
+    """
+    flat = apply_warp(det, warp, fill=fill)
+    fh, fw = flat.shape[:2]
+    skew, source = 0.0, "outline"
+    if cfg.deskew:
+        ix, iy = int(fw * 0.03), int(fh * 0.03)
+        found = content_skew(_gray(flat[iy:fh - iy, ix:fw - ix]), center=0.0, half_range=1.2)
+        if found is not None and abs(found) >= ROT_EPS:
+            skew, source = round(found, 2), "content"
+    # Keep the largest box inside the paper after the final rotation (its
+    # corner wedges, and slivers where the page ran off the glass), then a
+    # safety inset against frayed paper edges.
+    inside = apply_warp(mask.astype(np.uint8) * 255, warp, angle=skew, fill=0)
+    ib = inscribed_box(inside > 127, coverage=0.99)
+    pct = 0.003 if cfg.edge_trim is None else max(0.0, cfg.edge_trim) / 100.0
+    inset = int(round(pct * min(ib.width, ib.height)))
+    ib = Box(ib.x0 + inset, ib.y0 + inset, ib.x1 - inset, ib.y1 - inset)
+    full = warp.scaled(1.0 / dscale)
+    W, H = full.size
+    sx, sy = W / fw, H / fh
+    box_full = Box(int(np.ceil(ib.x0 * sx)), int(np.ceil(ib.y0 * sy)),
+                   int(np.floor(ib.x1 * sx)), int(np.floor(ib.y1 * sy))).clamp(W, H)
+    flat_r = rotate_keep_size(flat, skew, border_value=fill) if skew else flat
+    crop_small = flat_r[ib.y0:ib.y1, ib.x0:ib.x1]
+    page_img = crop_small if crop_small.size else flat
+    mode = classify_page(page_img) if cfg.mode == "auto" else cfg.mode
+    stats = dataclasses.replace(compute_page_stats(page_img), mode=mode)
+    cg = _gray(page_img)
+    spread = False
+    gutter = None
+    if cfg.split_spreads and not _is_excluded(i, path.name, cfg.no_split) and crop_small.size:
+        spread = is_spread(crop_small, aspect_threshold=cfg.spread_threshold)
+        if spread:
+            gutter = box_full.x0 + int(round(find_gutter_x(crop_small) * sx))
+    return {
+        "edge_ink": edge_ink(cg) if cg.size else (0.0, 0.0),
+        "index": i,
+        "source": str(path),
+        "width": W,
+        "height": H,
+        "mode": mode,
+        "skew": skew,
+        "content": dataclasses.asdict(box_full),
+        "is_spread": spread,
+        "gutter_x": gutter,
+        "aspect": box_full.width / max(1, box_full.height),
+        "gutter_score": _gutter_score(cg) if cg.size else 0.0,
+        "stats": dataclasses.asdict(stats),
+        "trim": (box_full.x0, box_full.y0, W - box_full.x1, H - box_full.y1),
+        "trim_detected": True,
+        "paper_rgb_before": stats.paper_rgb,
+        "page_found": True,
+        "skew_source": source,
+        "fill": tuple(int(v) for v in fill),
+        "warp": full.to_dict(),
+    }
+
+
 def _analyze_jacket(i: int, path: Path, cfg: Config) -> dict[str, Any]:
     """A jacket or cover scan: always color, never split, never in the consensus.
 
@@ -489,6 +577,8 @@ def analyze(pages: list[Path], cfg: Config, jackets: list[Path] | None = None) -
             fill=tuple(r["fill"]) if r.get("fill") is not None else None,
             kind=str(r.get("kind", "page")),
             edge_ink=tuple(r.get("edge_ink", (0.0, 0.0))),
+            warp=r.get("warp"),
+            warp_skip=str(r.get("warp_skip", "")),
         ))
         s = r["stats"]
         from .color import PageStats
@@ -564,12 +654,24 @@ def _resize_keep(img: np.ndarray, max_w: int | None, max_h: int | None) -> np.nd
 
 
 def apply_geometry(img: np.ndarray, a: dict[str, Any], box: Box, cfg: Config) -> list[np.ndarray]:
-    """Deskew the whole oriented scan, crop to `box`, then split a spread.
+    """Deskew (or dewarp) the whole oriented scan, crop to `box`, then split a spread.
 
-    `box` and `gutter_x` are in the deskewed full-resolution frame.
+    `box` and `gutter_x` are in the deskewed full-resolution frame, or in the
+    flattened page's frame for a dewarped page.
     """
     work = img
-    if cfg.deskew and abs(a["skew"]) >= ROT_EPS:
+    warp = a.get("warp")
+    if warp is not None:
+        fill = a.get("fill") or 255
+        if not isinstance(fill, (int, float)):
+            fill = tuple(int(v) for v in fill)
+            if work.ndim == 2:
+                fill = int(round(float(np.mean(fill))))
+            elif len(fill) < work.shape[2]:
+                fill = fill + (255,) * (work.shape[2] - len(fill))
+        angle = a["skew"] if cfg.deskew and abs(a["skew"]) >= ROT_EPS else 0.0
+        work = apply_warp(work, Warp.from_dict(warp), angle=angle, fill=fill)
+    elif cfg.deskew and abs(a["skew"]) >= ROT_EPS:
         fill = a.get("fill")
         if fill is None:
             fill = 255
@@ -748,15 +850,24 @@ def run(cfg: Config) -> Result:
         return Result(outputs=outputs, plan=plan)
 
 
+def _warp_label(a: PageAnalysis) -> str:
+    if not a.warp:
+        return "skip" if a.warp_skip else "-"
+    return {"perspective": "persp", "curl": "curl", "perspective+curl": "p+curl"}.get(a.warp["kind"], a.warp["kind"])
+
+
 def _print_dry_run(plan: Plan, cfg: Config) -> None:
-    print(f"{'idx':>4} {'name':<24} {'size':>10} {'mode':>5} {'spread':>10} {'skew':>7} {'src':>7} {'page':>4} {'trim(l,t,r,b)':>22} {'crop(wxh)':>10} {'paperRGB->pred':>20}")
+    print(f"{'idx':>4} {'name':<24} {'size':>10} {'mode':>5} {'spread':>10} {'skew':>7} {'src':>7} {'page':>4} {'warp':>6} {'trim(l,t,r,b)':>22} {'crop(wxh)':>10} {'paperRGB->pred':>20}")
     for a, c in zip(plan.pages, plan.consensus):
         spread = f"{'yes' if a.is_spread else 'no'}:{a.aspect:.2f}/{a.gutter_score:.2f}"
         label = f"J{a.index}" if a.kind == "jacket" else str(a.index)
         pr = tuple(int(round(x)) for x in a.paper_rgb_before)
         pred = (cfg.paper_white, cfg.paper_white, cfg.paper_white) if a.mode=='bw' else pr
         crop = f"{c.width}x{c.height}"
-        print(f"{label:>4} {a.source.name[:24]:<24} {a.width}x{a.height:>5} {a.mode:>5} {spread:>10} {a.skew:7.2f} {a.skew_source or '-':>7} {'lid' if a.page_found else '-':>4} {str(a.trim):>22} {crop:>10} {str(pr)+'->'+str(pred):>20}")
+        print(f"{label:>4} {a.source.name[:24]:<24} {a.width}x{a.height:>5} {a.mode:>5} {spread:>10} {a.skew:7.2f} {a.skew_source or '-':>7} {'lid' if a.page_found else '-':>4} {_warp_label(a):>6} {str(a.trim):>22} {crop:>10} {str(pr)+'->'+str(pred):>20}")
+    for a in plan.pages:
+        if a.warp_skip:
+            print(f"not dewarped: page {a.index}: {a.warp_skip}; deskewed instead")
     if plan.joins:
         print("spreads joined (pages): " + ", ".join(f"{x}-{y}" for x, y in plan.joins))
     elif cfg.join_spreads:
@@ -791,14 +902,21 @@ def _write_debug_vis(pages: list[Path], plan: Plan, cfg: Config, dbg_dir: Path) 
             return back([(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)])
 
         lw = max(3, int(round(max(H, W) / 600)))
-        if not a.page_found:
+        if a.warp is not None:
+            # A dewarped page: show the traced outline that was flattened.
+            wp = Warp.from_dict(a.warp)
+            cv2.polylines(before_vis, [np.round(wp.outline()).astype(np.int32).reshape(-1, 1, 2)], True, (0, 255, 0), lw + 1)
+            for cx, cy in wp.corners():
+                cv2.circle(before_vis, (int(round(cx)), int(round(cy))), 3 * lw, (255, 0, 255), -1)
+        elif not a.page_found:
             # Trim box: yellow if real strips were detected, orange if safety inset only.
             tl, tt, tr, tb = a.trim
             tcol = (0, 255, 255) if a.trim_detected else (0, 165, 255)
             cv2.rectangle(before_vis, (tl, tt), (W - tr, H - tb), tcol, lw)
             cv2.polylines(before_vis, [quad(a.content)], True, (0, 0, 255), lw)
-        cv2.polylines(before_vis, [quad(c)], True, (0, 255, 0), lw + 1)
-        if a.is_spread and a.gutter_x is not None:
+        if a.warp is None:
+            cv2.polylines(before_vis, [quad(c)], True, (0, 255, 0), lw + 1)
+        if a.is_spread and a.gutter_x is not None and a.warp is None:
             cv2.polylines(before_vis, [back([(a.gutter_x, c.y0), (a.gutter_x, c.y1)])], False, (255, 0, 0), lw)
 
         # processed right panel: same geometry as the render
@@ -824,7 +942,8 @@ def _write_debug_vis(pages: list[Path], plan: Plan, cfg: Config, dbg_dir: Path) 
         lines = [
             f"mode={mode} skew={a.skew:.2f} ({a.skew_source or 'none'})",
             f"paper {pr} -> {pa}",
-            f"page found on lid, margins l,t,r,b={a.trim}" if a.page_found
+            f"dewarped ({a.warp['kind']}, {a.warp['residual']:.0f} px off a rectangle)" if a.warp
+            else f"page found on lid, margins l,t,r,b={a.trim}" if a.page_found
             else f"trim l,t,r,b={a.trim} {'detected' if a.trim_detected else 'safety'}",
         ]
         scale = after_vis.shape[0] / 900.0  # panel is shown at 900 px tall
