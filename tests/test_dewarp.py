@@ -104,7 +104,7 @@ def bend(img: np.ndarray) -> float:
     """Largest spread, in px, of the top and bottom panel borders' rows."""
     top = border_rows(img, 0.0, 0.12)
     # The bottom border of panels 3 and 4 (gap between them at ~49%).
-    bottom = np.r_[border_rows(img, 0.88, 1.0, 0.12, 0.45), border_rows(img, 0.88, 1.0, 0.53, 0.88)]
+    bottom = np.r_[border_rows(img, 0.88, 1.0, 0.12, 0.45), border_rows(img, 0.88, 1.0, 0.56, 0.88)]
     return float(max(np.ptp(top), np.ptp(bottom)))
 
 
@@ -181,7 +181,14 @@ def test_warp_roundtrip_and_scale() -> None:
 
 
 def test_apply_warp_flattens_curl_and_perspective() -> None:
-    for distorted in (curl(make_page()), curl(make_page(), amount=12), perspective(make_page())):
+    samples = (
+        curl(make_page()), curl(make_page(), amount=12),
+        # Strong curl, bent right up to the corners: the corners must come
+        # from a straight continuation of the edge, not a cubic overshoot.
+        curl(make_page(), amount=60), curl(make_page(), amount=60, side="left"),
+        perspective(make_page()),
+    )
+    for distorted in samples:
         img = place_on_glass(distorted, corner="tr", tilt=-0.5, dust=False)
         w = find_warp(_lid_mask(img))
         assert w is not None
@@ -273,6 +280,33 @@ def test_pipeline_flattens_page_on_lid(tmp_path: Path, kind: str) -> None:
     assert bend(out) <= 1.5
 
 
+@pytest.mark.parametrize("sample", ["curl-left", "curl-right", "perspective"])
+@pytest.mark.parametrize("amount", [20, 60])
+def test_off_glass_page_never_made_worse(tmp_path: Path, sample: str, amount: int) -> None:
+    # Real flatbed layout: the page runs off the glass at left and bottom.
+    # A clipped side hides its bend, so the page must be left to plain
+    # deskew, never flattened from the visible edges alone (which bends it
+    # the other way).
+    page = make_page()
+    if sample == "perspective":
+        distorted = perspective(page, k=0.03 if amount == 20 else 0.06)
+    else:
+        distorted = curl(page, amount=amount, side=sample.split("-")[1])
+    img = place_on_glass(distorted, corner="bl", tilt=-0.5)
+    inp = _write(tmp_path, img)
+    pages = sorted(inp.iterdir())
+    off_cfg = Config(input=str(inp), dry_run=True)
+    on_cfg = Config(input=str(inp), dry_run=True, dewarp=True)
+    off, on = analyze(pages, off_cfg), analyze(pages, on_cfg)
+    a = on.pages[0]
+    assert a.warp is None
+    assert "runs off the glass" in a.warp_skip
+    assert on.consensus == off.consensus and a.skew == off.pages[0].skew
+    before = apply_geometry(img, off.pages[0].__dict__, off.consensus[0], off_cfg)[0]
+    after = apply_geometry(img, a.__dict__, on.consensus[0], on_cfg)[0]
+    assert np.array_equal(before, after)
+
+
 def test_pipeline_print_rotated_on_paper(tmp_path: Path) -> None:
     # Print rotated 0.4 deg on curled paper: the outline flattens the paper,
     # the panel borders still decide the final rotation.
@@ -311,7 +345,12 @@ def test_dewarp_workers_match_and_dry_run(tmp_path: Path, capsys: pytest.Capture
         res = run(Config(input=str(inp), output=str(tmp_path / f"out{workers}"), dewarp=True, workers=workers))
         outs.append([p.read_bytes() for p in res.outputs])
     assert outs[0] == outs[1]
+    _write(tmp_path, place_on_glass(curl(make_page(2)), corner="bl", tilt=-0.5), "p3.png")
+    capsys.readouterr()
     run(Config(input=str(inp), dry_run=True, dewarp=True, debug_vis=True, output=str(tmp_path / "dbg")))
     text = capsys.readouterr().out
     assert "curl" in text
+    # A curled page that runs off the glass is reported, not silently flat.
+    assert " skip " in text
+    assert "not dewarped: page 3: page runs off the glass" in text
     assert (tmp_path / "dbg" / "debug" / "debug_0001.jpg").exists()

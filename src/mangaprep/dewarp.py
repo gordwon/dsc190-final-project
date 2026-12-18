@@ -141,15 +141,30 @@ def _edge_fit(along: np.ndarray, depth: np.ndarray, valid: np.ndarray, a0: float
     if fit is None or fit[1] < 0.6:
         return chord, False
     spl = fit[0]
-    return (lambda a: spl((np.asarray(a, np.float64) - a0) / span)), False
+    # Outside the fitted range (the skipped ends near the corners) continue
+    # in a straight line from the last fitted point: cubic extrapolation of a
+    # strongly bent end would throw the corner off.
+    t0, t1 = float(t.min()), float(t.max())
+    ends = ((t0, float(spl(t0)), float(spl.derivative()(t0))),
+            (t1, float(spl(t1)), float(spl.derivative()(t1))))
+
+    def edge(a: np.ndarray) -> np.ndarray:
+        u = (np.asarray(a, np.float64) - a0) / span
+        out = np.asarray(spl(np.clip(u, t0, t1)), np.float64)
+        for (te, ve, de), outside in zip(ends, (u < t0, u > t1)):
+            out = np.where(outside, ve + de * (u - te), out)
+        return out
+
+    return edge, False
 
 
-def trace_outline(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+def trace_outline(mask: np.ndarray, info: dict | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
     """Trace the page outline in a bool mask as four sampled edge curves.
 
     Returns (top, bottom, left, right), each (N_SAMPLES, 2) in (x, y), with
     shared corners, or None when the mask is not page-like (no clear four
-    corners, or a non-convex outline).
+    corners, or a non-convex outline). If `info` is given, info["clipped"]
+    names the sides that run off the scan (a tuple, empty if none).
     """
     h, w = mask.shape
     ys, xs = np.nonzero(mask)
@@ -177,6 +192,8 @@ def trace_outline(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray,
     bottom, cb = _edge_fit(cols, bot_y, col_has, blx, brx, bly, bry, h - 1)
     left, cl = _edge_fit(rows, left_x, row_has, tly, bly, tlx, blx, 0)
     right, cr = _edge_fit(rows, right_x, row_has, try_, bry, trx, brx, w - 1)
+    if info is not None:
+        info["clipped"] = tuple(n for n, c in (("top", ct), ("bottom", cb), ("left", cl), ("right", cr)) if c)
     if (ct and cb) or (cl and cr):
         return None  # page runs off the glass on opposite sides: no shape to go by
 
@@ -301,7 +318,8 @@ class _Patch:
 
 
 def make_warp(edges: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], *,
-              min_px: float = 2.0, rel: float = 0.005, max_rel: float = 0.12) -> Warp | None:
+              min_px: float = 2.0, rel: float = 0.005, max_rel: float = 0.12,
+              clipped: tuple[str, ...] = (), why: dict | None = None) -> Warp | None:
     """Build a Warp from traced edges, or None when no warp is needed.
 
     The warp is compared with the best rotation + scale of a rectangle (what
@@ -309,7 +327,9 @@ def make_warp(edges: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], *,
     max(min_px, rel * page size) the page is flat and square to the camera,
     and None leaves it to deskew. A departure above `max_rel` of the page
     size is not a plausible curl or tilt (a torn page, an object on the
-    glass), and also returns None.
+    glass), and also returns None. So does a distorted page with `clipped`
+    sides (running off the scan): the bend or slant of a clipped side can't
+    be seen, and flattening from the other sides alone makes the page worse.
     """
     T, B, L, R = (np.asarray(e, np.float64) for e in edges)
     probe = Warp(T, B, L, R, (1, 1), "")
@@ -333,7 +353,19 @@ def make_warp(edges: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], *,
     residual = float(np.max(np.linalg.norm(pred - src, axis=1)))
     page = float(max(size))
     tol = max(min_px, rel * page)
-    if residual <= tol or residual > max_rel * page:
+    if residual <= tol:
+        return None
+    if residual > max_rel * page:
+        if why is not None:
+            why["skip"] = "too far off a rectangle to be curl or tilt"
+        return None
+    if clipped:
+        # The paper's own edge is missing on a clipped side, and with it that
+        # side's bend or slant. Flattening from the other edges alone spreads
+        # their correction across the page and bends it the other way, so a
+        # distorted page that runs off the glass is left to plain deskew.
+        if why is not None:
+            why["skip"] = "page runs off the glass (" + ", ".join(clipped) + ")"
         return None
     # What kind of distortion: corners off a rotated rectangle is
     # perspective; edges bowed between their corners is curl.
@@ -350,12 +382,17 @@ def make_warp(edges: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], *,
     return Warp(T, B, L, R, size, kind, round(residual, 2))
 
 
-def find_warp(mask: np.ndarray, **kw: float) -> Warp | None:
-    """Trace `mask` and build its warp; None when the page is flat or unclear."""
-    edges = trace_outline(mask)
+def find_warp(mask: np.ndarray, why: dict | None = None, **kw: float) -> Warp | None:
+    """Trace `mask` and build its warp; None when the page is flat or unclear.
+
+    When a page shows distortion but is left alone (it can't be flattened
+    safely), why["skip"] says why.
+    """
+    info: dict = {}
+    edges = trace_outline(mask, info)
     if edges is None:
         return None
-    return make_warp(edges, **kw)
+    return make_warp(edges, clipped=info.get("clipped", ()), why=why, **kw)
 
 
 def source_maps(warp: Warp, out_size: tuple[int, int] | None = None, angle: float = 0.0,

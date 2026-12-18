@@ -99,6 +99,7 @@ class PageAnalysis:
     kind: str = "page"  # page | jacket
     edge_ink: tuple[float, float] = (0.0, 0.0)  # ink along (left, right) edges of the crop
     warp: dict | None = None  # Warp.to_dict() at full resolution when the page was dewarped
+    warp_skip: str = ""  # why a distorted page was left to plain deskew
 
 
 @dataclass
@@ -224,15 +225,17 @@ def _analyze_one(args: tuple[int, str, dict[str, Any], str]) -> dict[str, Any]:
         if page is not None:
             if cfg.dewarp:
                 pmask = page_mask(det, page.bg_lab, page.tol)
-                warp = find_warp(pmask)
+                why: dict = {}
+                warp = find_warp(pmask, why)
                 if warp is not None:
                     return _analyze_warped_page(i, path, det, pmask, dscale, warp, page.bg_bgr, cfg)
+                return _analyze_found_page(i, path, img, det, dscale, page, cfg, max_angle) | {"warp_skip": why.get("skip", "")}
             return _analyze_found_page(i, path, img, det, dscale, page, cfg, max_angle)
         if cfg.dewarp:
             # No uniform lid: a page photographed on a table.
             sheet = find_sheet(det)
             if sheet is not None:
-                warp = find_warp(sheet[0])
+                warp = find_warp(sheet[0])  # off a table: a skip falls back to content cropping
                 if warp is not None:
                     return _analyze_warped_page(i, path, det, sheet[0], dscale, warp, sheet[1], cfg)
     small, scale = downscale(img, 1400)
@@ -575,6 +578,7 @@ def analyze(pages: list[Path], cfg: Config, jackets: list[Path] | None = None) -
             kind=str(r.get("kind", "page")),
             edge_ink=tuple(r.get("edge_ink", (0.0, 0.0))),
             warp=r.get("warp"),
+            warp_skip=str(r.get("warp_skip", "")),
         ))
         s = r["stats"]
         from .color import PageStats
@@ -848,7 +852,7 @@ def run(cfg: Config) -> Result:
 
 def _warp_label(a: PageAnalysis) -> str:
     if not a.warp:
-        return "-"
+        return "skip" if a.warp_skip else "-"
     return {"perspective": "persp", "curl": "curl", "perspective+curl": "p+curl"}.get(a.warp["kind"], a.warp["kind"])
 
 
@@ -861,6 +865,9 @@ def _print_dry_run(plan: Plan, cfg: Config) -> None:
         pred = (cfg.paper_white, cfg.paper_white, cfg.paper_white) if a.mode=='bw' else pr
         crop = f"{c.width}x{c.height}"
         print(f"{label:>4} {a.source.name[:24]:<24} {a.width}x{a.height:>5} {a.mode:>5} {spread:>10} {a.skew:7.2f} {a.skew_source or '-':>7} {'lid' if a.page_found else '-':>4} {_warp_label(a):>6} {str(a.trim):>22} {crop:>10} {str(pr)+'->'+str(pred):>20}")
+    for a in plan.pages:
+        if a.warp_skip:
+            print(f"not dewarped: page {a.index}: {a.warp_skip}; deskewed instead")
     if plan.joins:
         print("spreads joined (pages): " + ", ".join(f"{x}-{y}" for x, y in plan.joins))
     elif cfg.join_spreads:

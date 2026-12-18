@@ -201,12 +201,15 @@ mangaprep phone_photos/ --profile phone --dewarp -o volume_out
 *Synthetic test pages, from the test suite.*
 
 The whole outline has to be visible against the background: a lid or bed
-for flatbed scans, or a darker table for phone photos. A page that runs off
-the glass on one or two sides (a corner) still works; one cut off on two
-opposite sides is just deskewed. Pages that are already flat are left to the
-usual deskew, so `--dewarp` never changes them. `--dry-run` shows what was
-found per page in the `warp` column (`curl`, `persp` or `p+curl`), and
-`--debug-vis` draws the traced outline.
+for flatbed scans, or a darker table for phone photos. **Leave a margin of
+lid around the page** when you scan for `--dewarp`. A page that runs off the
+glass is missing the edge that would show its bend there, and flattening it
+from the other edges alone would bend it the other way, so such a page is
+deskewed as usual instead. Pages that are already flat are left to the usual
+deskew too, so `--dewarp` never changes them. `--dry-run` shows what was
+found per page in the `warp` column (`curl`, `persp` or `p+curl`, or `skip`
+with the reason printed below the table), and `--debug-vis` draws the traced
+outline.
 
 ## How It Works
 
@@ -241,8 +244,11 @@ image per worker.
   edge against the lid gives that evidence, and accuracy is within about 0.05°.
 - **Dewarp** (`--dewarp`): the page's four edges are traced against the
   background and fitted with robust cubic splines, so tears, notches and lint
-  are ignored while a bend near the binding is followed. A side cut off by
-  the edge of the scan takes the direction of the opposite side. A
+  are ignored while a bend near the binding is followed; past the fitted
+  range the edges continue in a straight line, so a strong bend can't throw
+  a corner off. A page with a side cut off by the edge of the scan is only
+  measured (its cut side takes the direction of the opposite side, to tell a
+  flat page from a distorted one) and never warped. A
   homography takes the four corners to a rectangle, which removes
   perspective exactly; a Coons patch then maps the remaining bend of the
   edges onto the rectangle's straight sides. The page is warped only when the
@@ -328,8 +334,8 @@ color kept on color pages.
 - `--dewarp` works from the page outline only. It straightens the edges and
   everything between them, but cannot see depth: content right at the
   binding, where the page dips away from the glass, stays slightly
-  compressed, and a page whose outline isn't visible (already cropped, or
-  white paper on a white lid) is not dewarped.
+  compressed. A page whose outline isn't fully visible (running off the
+  glass, already cropped, or white paper on a white lid) is not dewarped.
 - Heuristic detection can need `--dry-run`/`--debug-vis` tuning.
 - Not intended for already 1-bit scans or destructive binarization workflows.
 - Process only scans you own and never commit commercial scans.
