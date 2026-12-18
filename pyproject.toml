@@ -17,10 +17,12 @@ dependencies = [
 
 [project.optional-dependencies]
 pdf = ["pymupdf"]
+studio = ["anthropic>=2.22", "pymupdf"]
 
 [project.scripts]
 mangaprep = "mangaprep.cli:app"
 mangaprep-view = "mangaprep.viewer:app"
+mangaprep-studio = "mangaprep.studio:app"
 
 [build-system]
 requires = ["hatchling"]

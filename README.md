@@ -176,6 +176,51 @@ and `--no-join 4-5` (force or block a join), `--join-parity even|odd|any`,
 PDFs of right-to-left books are marked right to left, so two-page views in PDF
 readers show spreads in the right order.
 
+## Studio: an app with Claude to help
+
+`mangaprep-studio` puts mangaprep in a small app that opens in your browser,
+with the same look as the viewer. Drop in a volume's scans (images, PDFs or
+.cbz), set options with clicks instead of flags, preview a few sample pages,
+and process the whole volume into a .cbz, .pdf or folder. Claude can help:
+ask it to pick settings from your scans, check the preview for bad crops or
+tilted pages, or just say what you want ("two pages per scan, sideways, join
+the spreads and make a cbz"). It changes the settings itself, shows what it
+changed, and runs a preview.
+
+```bash
+uv tool install "mangaprep[studio] @ git+https://github.com/gordwon/dsc190-final-project.git"
+mangaprep-studio                 # opens http://localhost:8191
+```
+
+![The studio: scans, preview, settings and Claude](docs/img/studio.jpg)
+
+- **Volumes** live in `~/mangaprep-studio` (or the folder you pass). Each
+  keeps its scans, jackets, settings and chat, so you can stop and pick up
+  later. Finished files go to `~/mangaprep-studio/library`.
+- **Scans:** drop files on the page, or paste a path such as
+  `C:\scans\volume01.pdf` to copy it in without uploading. PDFs and .cbz
+  files are unpacked into pages. Dust jackets have their own box; the first
+  one is the outside.
+- **Preview** runs the current settings on up to six scans (the one you
+  clicked, the next one, and a few spread through the volume), in seconds.
+  Click a page to see it large beside its raw scan.
+- **Settings** are every mangaprep option, grouped as scans, pages, crop,
+  tone, jackets and export. Hover a setting to see what it does.
+- **Process** runs the whole volume with a progress bar, then *open in the
+  viewer* shows the result in `mangaprep-view`, which the studio starts
+  alongside it.
+- **Claude** needs your own API key from
+  [console.anthropic.com](https://console.anthropic.com): paste it on the
+  studio's home page (it is saved on this computer only, in
+  `%APPDATA%\mangaprep` on Windows) or set `ANTHROPIC_API_KEY`. It uses
+  Claude Opus 5.5. Each message costs a little on your API account, more
+  when Claude looks at pages (a few scans and up to four preview pages,
+  shrunk to 1280 px); untick *show claude the pages* for a plain question.
+  Everything else works without a key.
+
+The studio only answers this computer (`localhost`), and changes need a
+token that is written into the page, so other websites can't use it.
+
 ## Check your volumes
 
 `mangaprep-view` opens a plain viewer in your browser for checking how

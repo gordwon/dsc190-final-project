@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mangaprep studio</title>
+<style>
+/* the same look as the mangaprep viewer: white, black, arial, lowercase, links for buttons,
+   graph paper along the top */
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; color: #000; font: 14px/1.4 Arial, sans-serif; text-transform: lowercase; }
+a { color: #000; text-decoration: underline; cursor: pointer; }
+a.on { text-decoration: none; font-weight: bold; cursor: default; }
+a.off { color: #999; text-decoration: none; cursor: default; }
+h1, h2 { font-size: 14px; font-weight: bold; margin: 12px 0 4px; }
+ul { margin: 0; padding: 0 0 0 18px; }
+p { margin: 4px 0; }
+main { padding: 4px 16px 16px; }
+.muted { color: #777; }
+.err { color: #b00; }
+.hidden { display: none !important; }
+.top { border-bottom: 1px solid #000; margin: -4px -16px 0; padding: 2px 16px; display: flex; flex-wrap: wrap; gap: 0 18px;
+  background-color: #fff;
+  background-image: linear-gradient(#dedede 1px, transparent 1px), linear-gradient(90deg, #dedede 1px, transparent 1px),
+                    linear-gradient(#ebebeb 1px, transparent 1px), linear-gradient(90deg, #ebebeb 1px, transparent 1px);
+  background-size: 40px 40px, 40px 40px, 8px 8px, 8px 8px; }
+.top .grow { flex: 1; }
+input[type=text], input[type=password], input[type=number] { font: inherit; text-transform: none; border: 0; border-bottom: 1px solid #000;
+  padding: 0 2px; background: transparent; outline: none; }
+input[type=number] { width: 5em; }
+textarea { font: inherit; text-transform: none; width: 100%; border: 1px solid #000; padding: 4px; resize: vertical; outline: none; }
+input[type=range] { -webkit-appearance: none; appearance: none; width: 110px; height: 1px; margin: 0 6px;
+  vertical-align: middle; background: #000; cursor: pointer; }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 8px; height: 8px; border-radius: 50%; background: #000; }
+input[type=range]::-moz-range-thumb { width: 8px; height: 8px; border: 0; border-radius: 50%; background: #000; }
+input[type=checkbox] { accent-color: #000; vertical-align: -2px; margin: 0 4px 0 0; }
+
+/* volume page: scans and preview on the left, claude and settings on the right */
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 0 24px; }
+@media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
+.side { border-left: 1px solid #000; padding-left: 16px; }
+@media (max-width: 900px) { .side { border-left: 0; padding-left: 0; } }
+
+.thumbs { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; }
+.thumbs a { text-decoration: none; display: block; width: 96px; }
+.thumbs img { display: block; width: 96px; height: 136px; object-fit: contain; border: 1px solid #555; background: #fff; }
+.thumbs a.sel img { outline: 2px solid #000; outline-offset: 1px; }
+.thumbs a.sel span { font-weight: bold; text-decoration: none; }
+.thumbs span { display: block; text-decoration: underline; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prev img { width: 150px; height: 212px; }
+.prev a { width: 150px; }
+
+.drop { border: 1px dashed #555; padding: 10px 12px; margin-top: 6px; }
+.drop.over { border-style: solid; background-image: linear-gradient(#dedede 1px, transparent 1px), linear-gradient(90deg, #dedede 1px, transparent 1px);
+  background-size: 8px 8px; }
+
+.bar { height: 1px; background: #ddd; margin: 6px 0; position: relative; }
+.bar i { position: absolute; left: 0; top: -1px; height: 3px; background: #000; }
+
+.set { margin: 0; }
+.set .row { display: flex; gap: 0 6px; flex-wrap: wrap; align-items: baseline; padding: 1px 0; }
+.set .row .k { min-width: 9.5em; }
+.set .row a { margin-right: 4px; }
+.set .row.hl { background: #eee; }
+.set .row .v { min-width: 3em; display: inline-block; }
+.set .row input[type=text] { flex: 1; min-width: 6em; }
+
+.chat { max-height: 42vh; overflow: auto; margin: 6px 0; }
+.chat .m { margin: 6px 0; }
+.chat .ch { color: #777; }
+
+#big { position: fixed; inset: 0; background: #fff; display: flex; flex-direction: column; z-index: 5; }
+#big .top { margin: 0; }
+#big .stage { flex: 1; min-height: 0; overflow: auto; display: flex; justify-content: center; align-items: flex-start; gap: 16px; padding: 8px; }
+#big img { max-height: calc(100vh - 40px); max-width: 100%; outline: 1px solid #555; outline-offset: -1px; }
+#big figure { margin: 0; text-align: center; }
+</style>
+</head>
+<body>
+<main id="app"></main>
+<div id="big" class="hidden"></div>
+
+<script>
+"use strict";
+const TOKEN = "__STUDIO_TOKEN__";
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const app = $("#app"), big = $("#big");
+const img = (vid, kind, name, w) => `/img/${vid}/${kind}/${encodeURIComponent(name)}${w ? `?w=${w}` : ""}`;
+
+async function api(path, body, opts = {}) {
+  const r = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: { "X-Studio-Token": TOKEN, ...(opts.raw ? {} : { "Content-Type": "application/json" }) },
+    body: opts.raw ? body : JSON.stringify(body) });
+  const data = await r.json().catch(() => ({ error: `error ${r.status}` }));
+  if (!r.ok) throw new Error(data.error || `error ${r.status}`);
+  return data;
+}
+
+/* routing: #/  ·  #/vol/<id> */
+function route() {
+  const h = location.hash.replace(/^#\/?/, "").split("/");
+  stopPolling();
+  if (h[0] === "vol" && h[1]) return showVolume(h[1]);
+  return showHome();
+}
+addEventListener("hashchange", route);
+
+/* home: every volume being prepared */
+let STATE = null;
+async function showHome() {
+  STATE = await api("/api/state");
+  document.title = "mangaprep studio";
+  app.innerHTML = `
+    ${topBar()}
+    <h2>volumes</h2>
+    ${STATE.volumes.length ? `<ul>${STATE.volumes.map(v => `<li><a href="#/vol/${v.id}">${esc(v.name)}</a>
+      <span class="muted">${plural(v.scans, "scan")}${v.jackets ? `, ${plural(v.jackets, "jacket")}` : ""}${v.outputs.length ? ` · done: ${esc(v.outputs.join(", "))}` : ""}</span></li>`).join("")}</ul>`
+      : `<p class="muted">none yet.</p>`}
+    <p style="margin-top:10px">new volume: <input type="text" id="newname" placeholder="be-free-v01" size="28"> <a id="create">create</a></p>
+    <h2>how it works</h2>
+    <ul>
+      <li>make a volume, then drop its scans in (images, pdf or cbz).</li>
+      <li>ask claude to pick settings from your scans, or set them yourself on the right.</li>
+      <li>preview a few pages, adjust, then process the whole volume.</li>
+      <li>finished volumes go to <span class="muted">${esc(STATE.library)}</span>${STATE.viewer ? `, which the <a href="${STATE.viewer}" target="_blank">viewer</a> shows` : ""}.</li>
+    </ul>
+    ${claudeKeyBlock()}`;
+  const create = async () => {
+    const name = $("#newname").value.trim();
+    if (!name) return $("#newname").focus();
+    const v = await api("/api/volumes", { name });
+    location.hash = `#/vol/${v.id}`;
+  };
+  $("#create").onclick = create;
+  $("#newname").onkeydown = e => { if (e.key === "Enter") create(); };
+  wireKey();
+}
+
+function topBar(extra = "") {
+  const c = STATE?.claude;
+  const claude = !c ? "" : !c.installed ? `<span class="err">claude: not installed</span>`
+    : c.source ? `<span>claude: ready <span class="muted">(${esc(c.model)})</span></span>` : `<a id="keylink">claude: add key</a>`;
+  return `<div class="top"><a href="#/">mangaprep studio</a>${extra}<span class="grow"></span>
+    ${STATE?.viewer ? `<a href="${STATE.viewer}" target="_blank">viewer</a>` : ""}${claude}</div>`;
+}
+
+function claudeKeyBlock() {
+  const c = STATE.claude;
+  if (!c.installed) return `<h2>claude</h2><p>the claude part needs the anthropic package: reinstall with the studio extra
+    (<span class="muted" style="text-transform:none">uv tool install "mangaprep[studio] @ git+https://github.com/gordwon/dsc190-final-project.git"</span>).</p>`;
+  return `<h2 id="keyhead">claude</h2>
+    <p>${c.source === "env" ? "using the api key from ANTHROPIC_API_KEY." : c.source === "saved" ? "an api key is saved on this computer." : "add your claude api key (from console.anthropic.com) to let claude help. it is saved on this computer only."}</p>
+    <p>key: <input type="password" id="key" size="40" placeholder="sk-ant-..."> <a id="savekey">save</a>
+    ${c.source === "saved" ? ` · <a id="forgetkey">forget</a>` : ""} <span id="keymsg" class="muted"></span></p>
+    <p class="muted">each message costs a little on your api account, more when claude looks at pages.</p>`;
+}
+function wireKey() {
+  const save = async key => {
+    STATE.claude = await api("/api/claude/key", { key });
+    route();
+  };
+  if ($("#savekey")) $("#savekey").onclick = () => save($("#key").value);
+  if ($("#forgetkey")) $("#forgetkey").onclick = () => save("");
+  if ($("#keylink")) $("#keylink").onclick = () => { location.hash = "#/"; setTimeout(() => $("#key")?.focus(), 100); };
+}
+
+/* volume page */
+const V = { vol: null, sel: 0, job: null, poll: null, busy: false, hl: {} };
+
+async function showVolume(vid, keepScroll) {
+  const y = scrollY;
+  [STATE, V.vol] = await Promise.all([api("/api/state"), api(`/api/vol/${vid}`).catch(() => null)]);
+  if (!V.vol) { app.innerHTML = `${topBar()}<p>volume not found.</p>`; return; }
+  const v = V.vol;
+  V.sel = Math.min(V.sel, Math.max(0, v.scans.length - 1));
+  document.title = `${v.name} · mangaprep studio`;
+  app.innerHTML = `
+    ${topBar(` <span>/ ${esc(v.name)}</span> <a id="rename">rename</a> <a id="delete">delete</a>`)}
+    <div class="cols">
+      <div>
+        <h2>scans <span class="muted">· ${plural(v.scans.length, "scan")}</span></h2>
+        <div class="drop" id="drop-scans">drop scans here (images, pdf, cbz), or <a id="pick-scans">choose files</a>
+          · add from a path on this computer: <input type="text" id="path-scans" size="30" placeholder="C:\\scans\\volume01.pdf"> <a id="imp-scans">add</a>
+          <span id="up-scans" class="muted"></span><input type="file" id="file-scans" multiple class="hidden"></div>
+        ${v.scans.length ? `<p class="muted">click a scan to preview from there. <a id="rm-sel">remove scan ${V.sel + 1}</a> · <a id="rm-all">remove all</a></p>` : ""}
+        <div class="thumbs" id="scans">${v.scans.map((n, i) => `
+          <a data-i="${i}" class="${i === V.sel ? "sel" : ""}" title="${esc(n)}"><img loading="lazy" src="${img(v.id, "scans", n, 160)}" alt=""><span>${i + 1}</span></a>`).join("")}</div>
+
+        <h2>dust jackets <span class="muted">· ${v.jackets.length ? "outside first" : "optional"}</span></h2>
+        <div class="drop" id="drop-jackets">drop jacket or cover scans here, or <a id="pick-jackets">choose files</a>
+          · path: <input type="text" id="path-jackets" size="24"> <a id="imp-jackets">add</a>
+          <span id="up-jackets" class="muted"></span><input type="file" id="file-jackets" multiple class="hidden"></div>
+        <div class="thumbs">${v.jackets.map((n, i) => `
+          <div style="width:96px"><a data-big="${esc(n)}"><img loading="lazy" src="${img(v.id, "jackets", n, 160)}" alt=""></a>
+          <span class="muted">${i ? `<a data-up="${i}">first</a> · ` : ""}<a data-rmj="${esc(n)}">remove</a></span></div>`).join("")}</div>
+
+        <h2>preview <span class="muted">· a few sample scans with the current settings</span></h2>
+        <p><a id="preview">preview from scan ${v.scans.length ? V.sel + 1 : "-"}</a> <span id="pstatus" class="muted"></span></p>
+        <div class="bar hidden" id="pbar"><i></i></div>
+        <div id="previewbox"></div>
+      </div>
+
+      <div class="side">
+        <h2>ask claude</h2>
+        ${claudePanel()}
+        <h2>settings <a id="reset" class="muted" style="font-weight:normal">reset</a></h2>
+        <div class="set" id="settings"></div>
+        <h2>process</h2>
+        <p><a id="run">process the whole volume</a> <span id="rstatus" class="muted"></span></p>
+        <div class="bar hidden" id="rbar"><i></i></div>
+        <div id="outputs"></div>
+      </div>
+    </div>`;
+  renderSettings();
+  renderPreview();
+  renderOutputs();
+  renderChat();
+  wireVolume();
+  if (keepScroll) scrollTo(0, y);
+  const running = v.jobs.find(j => j.state === "queued" || j.state === "running");
+  if (running) watchJob(running);
+}
+
+function claudePanel() {
+  const c = STATE.claude;
+  if (!c.installed) return `<p class="muted">the anthropic package isn't installed: see the <a href="#/">home page</a>.</p>`;
+  if (!c.source) return `<p class="muted">add your api key on the <a href="#/" id="keylink2">home page</a> to ask claude.</p>`;
+  return `<div class="chat" id="chat"></div>
+    <p><a data-q="look at my scans and pick settings for this volume.">pick settings for me</a> ·
+       <a data-q="check the preview pages and fix anything that looks wrong.">check the preview</a></p>
+    <textarea id="msg" rows="3" placeholder="e.g. two pages per scan, sideways. join spreads and make a cbz"></textarea>
+    <p><a id="send">send</a> <label class="muted"><input type="checkbox" id="look" checked>show claude the pages</label>
+       <span id="cstatus" class="muted"></span> <a id="clearchat" class="muted" style="float:right">clear</a></p>`;
+}
+
+function renderChat() {
+  const box = $("#chat");
+  if (!box) return;
+  box.innerHTML = V.vol.chat.length ? V.vol.chat.map(m => `<div class="m"><b>${m.role === "user" ? "you" : "claude"}:</b>
+      ${esc(m.text.replace(/\n\(changed: [^\n]*\)$/, ""))}
+      ${m.changed && Object.keys(m.changed).length ? `<div class="ch">changed: ${Object.entries(m.changed).map(([k, v]) => `${esc(label(k))} → ${esc(show(v))}`).join(", ")}</div>` : ""}</div>`).join("")
+    : `<p class="muted">tell claude about your scans, or ask it to pick settings. it can see a few scans and the preview.</p>`;
+  box.scrollTop = box.scrollHeight;
+}
+
+const label = k => k.replace(/_/g, " ");
+const show = v => v === true ? "on" : v === false ? "off" : v === null ? "auto" : Array.isArray(v) ? (v.join(", ") || "none") : String(v);
+
+/* settings: choices as links, numbers as sliders, lists as text, like the viewer's bar */
+function renderSettings() {
+  const v = V.vol, s = v.settings, box = $("#settings");
+  box.innerHTML = v.groups.map(g => `<div class="muted" style="margin-top:6px">${g}</div>` +
+    v.schema.filter(d => d.group === g).map(d => {
+      const val = s[d.key];
+      let ctl = "";
+      if (d.type === "bool") ctl = [true, false].map(b => `<a data-k="${d.key}" data-v="${b}" class="${val === b ? "on" : ""}">${b ? "on" : "off"}</a>`).join("");
+      else if (d.type === "choice") ctl = d.choices.map(c => `<a data-k="${d.key}" data-v="${c}" class="${String(val) === String(c) ? "on" : ""}">${c}</a>`).join("");
+      else if (d.type === "list") ctl = `<input type="text" data-k="${d.key}" value="${esc((val || []).join(", "))}" placeholder="none">`;
+      else if (d.default === null) ctl = `<input type="number" data-k="${d.key}" value="${val ?? ""}" min="${d.min}" max="${d.max}" step="${d.step || 1}" placeholder="auto">`;
+      else ctl = `<input type="range" data-k="${d.key}" min="${d.min}" max="${d.max}" step="${d.step || 1}" value="${val}"><span class="v">${val}</span>`;
+      return `<div class="row${V.hl[d.key] ? " hl" : ""}" title="${esc(d.help)}"><span class="k">${label(d.key)}:</span>${ctl}</div>`;
+    }).join("")).join("");
+  for (const a of $$("a[data-k]", box)) a.onclick = () => {
+    const d = v.schema.find(x => x.key === a.dataset.k);
+    setSetting(d.key, d.type === "bool" ? a.dataset.v === "true" : a.dataset.v);
+  };
+  for (const el of $$("input[data-k]", box)) {
+    if (el.type === "range") el.oninput = () => { el.nextElementSibling.textContent = el.value; };
+    el.onchange = () => setSetting(el.dataset.k, el.value);
+  }
+}
+
+async function setSetting(key, value) {
+  const r = await api(`/api/vol/${V.vol.id}/settings`, { changes: { [key]: value } });
+  V.vol.settings = r.settings;
+  V.hl = {};
+  renderSettings();
+  if (r.errors.length) alertLine("#rstatus", r.errors.join("; "));
+}
+
+function alertLine(sel, msg) { const el = $(sel); if (el) { el.textContent = msg; el.className = "err"; } }
+
+function renderPreview() {
+  const v = V.vol, p = v.preview, box = $("#previewbox");
+  if (!p || !p.pages) { box.innerHTML = `<p class="muted">no preview yet.</p>`; return; }
+  const scans = p.scans || [];
+  box.innerHTML = `<p class="muted">scans ${esc(scans.join(", "))} → ${plural(p.pages.length, "page")}${p.joins?.length ? `, ${plural(p.joins.length, "spread")} joined` : ""}.
+      click a page to see it large beside its scan.</p>
+    <div class="thumbs prev">${p.pages.map((n, i) => `<a data-pv="${i}"><img src="${img(v.id, "preview", n, 320)}" alt=""><span>page ${i + 1}</span></a>`).join("")}</div>`;
+  for (const a of $$("a[data-pv]", box)) a.onclick = () => openBig(+a.dataset.pv);
+}
+
+/* a preview page large, next to the scan it came from */
+function openBig(i) {
+  const v = V.vol, p = v.preview;
+  const a = p.analysis?.filter(x => x.kind === "page") || [];
+  // pages and analyses line up unless spreads were split or joined; then show the nearest scan
+  const scan = (a[i] || a[a.length - 1] || {}).scan;
+  const scanName = scan ? v.scans[scan - 1] : null;
+  big.innerHTML = `<div class="top"><a id="bclose">close</a> <a id="bprev">prev</a> <span>page ${i + 1} / ${p.pages.length}</span> <a id="bnext">next</a>
+      <span class="muted">${scan ? `from scan ${scan}` : ""}</span></div>
+    <div class="stage">${scanName ? `<figure><img src="${img(v.id, "scans", scanName, 1600)}" alt=""><figcaption class="muted">scan ${scan}</figcaption></figure>` : ""}
+      <figure><img src="${img(v.id, "preview", p.pages[i])}" alt=""><figcaption class="muted">after</figcaption></figure></div>`;
+  big.classList.remove("hidden");
+  big.dataset.i = i;
+  $("#bclose").onclick = closeBig;
+  $("#bprev").onclick = () => i > 0 && openBig(i - 1);
+  $("#bnext").onclick = () => i + 1 < p.pages.length && openBig(i + 1);
+}
+function openBigFile(kind, name) {
+  big.innerHTML = `<div class="top"><a id="bclose">close</a> <span>${esc(name)}</span></div>
+    <div class="stage"><figure><img src="${img(V.vol.id, kind, name)}" alt=""></figure></div>`;
+  big.classList.remove("hidden");
+  delete big.dataset.i;
+  $("#bclose").onclick = closeBig;
+}
+function closeBig() { big.classList.add("hidden"); big.innerHTML = ""; }
+addEventListener("keydown", e => {
+  if (big.classList.contains("hidden")) return;
+  if (e.key === "Escape") closeBig();
+  const i = big.dataset.i === undefined ? null : +big.dataset.i;
+  if (i === null) return;
+  if (e.key === "ArrowRight" && i + 1 < V.vol.preview.pages.length) openBig(i + 1);
+  if (e.key === "ArrowLeft" && i > 0) openBig(i - 1);
+});
+
+async function renderOutputs() {
+  const v = V.vol, box = $("#outputs");
+  if (!v.outputs.length) { box.innerHTML = `<p class="muted">writes to ${esc(v.library)}.</p>`; return; }
+  box.innerHTML = `<p>done: ${esc(v.outputs.join(", "))} <span class="muted">in ${esc(v.library)}</span></p>
+    ${STATE.viewer ? `<p><a id="openview">open in the viewer</a></p>` : ""}`;
+  if ($("#openview")) $("#openview").onclick = async () => {
+    const r = await api(`/api/vol/${v.id}/viewer`);
+    if (r.url) window.open(r.url, "_blank");
+  };
+}
+
+/* uploads: one file at a time, so big pdfs don't pile up in memory */
+async function upload(kind, files) {
+  const st = $(`#up-${kind}`);
+  let n = 0;
+  try {
+    for (const f of files) {
+      n++;
+      st.className = "muted";
+      st.textContent = `adding ${n} / ${files.length}: ${f.name}…`;
+      await api(`/api/vol/${V.vol.id}/upload?kind=${kind}&name=${encodeURIComponent(f.name)}`, f, { raw: true });
+    }
+    await showVolume(V.vol.id, true);
+  } catch (e) { alertLine(`#up-${kind}`, `${files[n - 1]?.name}: ${e.message}`); }
+}
+
+function wireVolume() {
+  const v = V.vol;
+  wireKey();
+  if ($("#keylink2")) $("#keylink2").onclick = () => setTimeout(() => $("#key")?.focus(), 200);
+  $("#rename").onclick = async () => {
+    const name = prompt("volume name", v.name);  // a plain prompt is fine for one rare action
+    if (name && name.trim()) { await api(`/api/vol/${v.id}/rename`, { name }); showVolume(v.id, true); }
+  };
+  $("#delete").onclick = async () => {
+    if (!confirm(`delete ${v.name} and its scans from the studio? finished files in the library stay.`)) return;
+    await api(`/api/vol/${v.id}/delete`, {});
+    location.hash = "#/";
+  };
+  for (const kind of ["scans", "jackets"]) {
+    const drop = $(`#drop-${kind}`), input = $(`#file-${kind}`);
+    drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+    drop.ondragleave = () => drop.classList.remove("over");
+    drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); upload(kind, [...e.dataTransfer.files]); };
+    $(`#pick-${kind}`).onclick = () => input.click();
+    input.onchange = () => upload(kind, [...input.files]);
+    const imp = async () => {
+      const path = $(`#path-${kind}`).value.trim();
+      if (!path) return;
+      $(`#up-${kind}`).textContent = "adding…";
+      try { await api(`/api/vol/${v.id}/import`, { kind, path }); await showVolume(v.id, true); }
+      catch (e) { alertLine(`#up-${kind}`, e.message); }
+    };
+    $(`#imp-${kind}`).onclick = imp;
+    $(`#path-${kind}`).onkeydown = e => { if (e.key === "Enter") imp(); };
+  }
+  for (const a of $$("#scans a")) {
+    a.onclick = () => { V.sel = +a.dataset.i; for (const b of $$("#scans a")) b.classList.toggle("sel", b === a);
+      $("#preview").textContent = `preview from scan ${V.sel + 1}`; if ($("#rm-sel")) $("#rm-sel").textContent = `remove scan ${V.sel + 1}`; };
+    a.ondblclick = () => openBigFile("scans", v.scans[+a.dataset.i]);
+  }
+  if ($("#rm-sel")) $("#rm-sel").onclick = async () => {
+    await api(`/api/vol/${v.id}/remove`, { kind: "scans", names: [v.scans[V.sel]] }); showVolume(v.id, true); };
+  if ($("#rm-all")) $("#rm-all").onclick = async () => {
+    if (!confirm(`remove all ${v.scans.length} scans from this volume?`)) return;
+    await api(`/api/vol/${v.id}/remove`, { kind: "scans", names: null }); showVolume(v.id, true); };
+  for (const a of $$("a[data-big]")) a.onclick = () => openBigFile("jackets", a.dataset.big);
+  for (const a of $$("a[data-rmj]")) a.onclick = async () => {
+    await api(`/api/vol/${v.id}/remove`, { kind: "jackets", names: [a.dataset.rmj] }); showVolume(v.id, true); };
+  for (const a of $$("a[data-up]")) a.onclick = async () => {
+    const order = [...v.jackets], [m] = order.splice(+a.dataset.up, 1);
+    await api(`/api/vol/${v.id}/jackets`, { order: [m, ...order] }); showVolume(v.id, true); };
+  $("#reset").onclick = async () => { const r = await api(`/api/vol/${v.id}/reset`, {}); V.vol.settings = r.settings; V.hl = {}; renderSettings(); };
+  $("#preview").onclick = () => startJob("preview");
+  $("#run").onclick = () => startJob("run");
+  if ($("#send")) {
+    $("#send").onclick = () => ask($("#msg").value);
+    $("#msg").onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) ask($("#msg").value); };
+    for (const a of $$("a[data-q]")) a.onclick = () => ask(a.dataset.q);
+    $("#clearchat").onclick = async () => { await api(`/api/vol/${v.id}/clearchat`, {}); V.vol.chat = []; renderChat(); };
+  }
+}
+
+/* jobs: previews and full runs, polled while they run */
+async function startJob(kind) {
+  if (!V.vol.scans.length) return alertLine(kind === "run" ? "#rstatus" : "#pstatus", "add some scans first");
+  try {
+    const job = await api(`/api/vol/${V.vol.id}/${kind}`, kind === "preview" ? { at: V.sel } : {});
+    watchJob(job);
+  } catch (e) { alertLine(kind === "run" ? "#rstatus" : "#pstatus", e.message); }
+}
+function stopPolling() { clearTimeout(V.poll); V.poll = null; }
+function watchJob(job) {
+  stopPolling();
+  const st = $(job.kind === "run" ? "#rstatus" : "#pstatus"), bar = $(job.kind === "run" ? "#rbar" : "#pbar");
+  if (!st) return;
+  st.className = "muted";
+  const step = async () => {
+    try { job = await api(`/api/job/${job.id}`); } catch { V.poll = setTimeout(step, 1500); return; }
+    if (job.state === "queued" || job.state === "running") {
+      st.textContent = `${job.state === "queued" ? "waiting" : job.phase}${job.total ? ` ${job.done} / ${job.total}` : ""}… ${job.seconds}s`;
+      bar.classList.remove("hidden");
+      $("i", bar).style.width = job.total ? `${100 * job.done / job.total}%` : "0";
+      V.poll = setTimeout(step, 700);
+      return;
+    }
+    bar.classList.add("hidden");
+    if (job.state === "error") return alertLine(job.kind === "run" ? "#rstatus" : "#pstatus", job.error);
+    if (job.state === "cancelled") { st.textContent = ""; return; }
+    const vol = await api(`/api/vol/${V.vol.id}`);
+    V.vol.preview = vol.preview; V.vol.outputs = vol.outputs;
+    st.textContent = `done in ${job.seconds}s`;
+    if (job.kind === "preview") renderPreview(); else renderOutputs();
+  };
+  step();
+}
+
+/* claude: one message, then apply what it changed and run what it asked for */
+async function ask(text) {
+  text = (text || "").trim();
+  if (!text || V.busy) return;
+  V.busy = true;
+  const st = $("#cstatus");
+  st.className = "muted";
+  const look = $("#look").checked;
+  st.textContent = look ? "claude is looking at the pages…" : "claude is thinking…";
+  V.vol.chat = [...V.vol.chat, { role: "user", text }];
+  renderChat();
+  $("#msg").value = "";
+  try {
+    const r = await api(`/api/vol/${V.vol.id}/ask`, { message: text, look, at: V.sel });
+    V.vol.chat = r.chat;
+    V.vol.settings = r.settings;
+    V.hl = Object.fromEntries(Object.keys(r.changed).map(k => [k, true]));
+    renderChat();
+    renderSettings();
+    st.textContent = r.errors.length ? r.errors.join("; ") : "";
+    if (r.action === "preview") startJob("preview");
+    if (r.action === "run") startJob("run");
+  } catch (e) {
+    V.vol.chat = V.vol.chat.slice(0, -1);
+    renderChat();
+    $("#msg").value = text;
+    alertLine("#cstatus", e.message);
+  } finally { V.busy = false; }
+}
+
+route();
+</script>
+</body>
+</html>
