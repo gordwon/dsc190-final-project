@@ -67,3 +67,12 @@ def test_two_up_options(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.stdout + res.stderr
     res = runner.invoke(app, [str(inp), "--two-up", "--two-up-first", "middle", "--dry-run"])
     assert res.exit_code != 0
+
+
+def test_dewarp_flag(tmp_path: Path) -> None:
+    res = runner.invoke(app, ["--help"])
+    assert "--dewarp" in res.stdout
+    inp = make_input(tmp_path)
+    res = runner.invoke(app, [str(inp), "--dry-run", "--dewarp", "--workers", "1"])
+    assert res.exit_code == 0, res.stdout
+    assert "warp" in res.stdout

@@ -64,6 +64,7 @@ def main(
     two_up: bool = typer.Option(False, "--two-up/--no-two-up", help="Two pages side by side on each scan: cut them apart and put them in page order"),
     two_up_first: str = typer.Option("left", "--two-up-first", help="Which page of a two-up scan comes first: left|right (after --rotate)"),
     two_up_order: str = typer.Option("interleave", "--two-up-order", help="interleave: scan pairs hold pages two apart (1+3, then 2+4); sequential: each scan holds consecutive pages (1+2)"),
+    dewarp: bool = typer.Option(False, "--dewarp/--no-dewarp", help="Flatten curled pages and undo perspective, traced from the page outline against the lid or table"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Analyze and print plan; write nothing"),
     debug_vis: bool = typer.Option(False, "--debug-vis", help="Write debug visualizations"),
     version: bool = typer.Option(False, "--version", callback=version_callback, is_eager=True, help="Show version"),
@@ -139,6 +140,7 @@ def main(
         two_up=two_up,
         two_up_first=two_up_first_n,
         two_up_order=two_up_order_n,
+        dewarp=dewarp,
     )
     try:
         result = run(cfg)
