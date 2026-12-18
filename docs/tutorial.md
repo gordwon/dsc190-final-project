@@ -47,6 +47,11 @@ lettering and the rose keep their color.
   each page is B&W or color and trims the lid around the page.
 - **Two-page spreads.** Scan each half as its own page, in order. Add
   `--join-spreads` in step 4 to put them back together.
+- **Two pages per scan.** Loose sheets can go two at a time: one on the left,
+  one on the right (as you see the page upright), with a little lid between
+  them and both fully on the glass. Put the fronts of two sheets down (pages
+  1 and 3), scan, flip both in place (pages 2 and 4), scan, and repeat. Add
+  `--two-up` in step 4.
 - **Dust jacket.** Take it off the book and scan it flat on the lid, outside
   and inside as separate scans. Pass them with `--jacket` in step 4.
 - **Phone.** A scanning app such as Adobe Scan is fine. Add `--profile phone`

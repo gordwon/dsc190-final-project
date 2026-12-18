@@ -27,6 +27,7 @@ from .geometry import Box, PageFind, content_box, content_skew, downscale, estim
 from .io_handler import InputError, open_input, write_cbz, write_folder, write_pdf
 from .jacket import find_white_paper, front_cover, paper_crop
 from .spreads import detect_spreads, edge_ink, join_pages, parse_pairs
+from .twoup import detect_regions, two_up_order
 
 
 @dataclass
@@ -69,6 +70,9 @@ class Config:
     join: list[str] = field(default_factory=list)  # forced joins, "4-5"
     no_join: list[str] = field(default_factory=list)  # vetoes, "4-5" or "4"
     join_parity: str = "even"  # facing pairs start on even (2-3, 4-5) or odd pages
+    two_up: bool = False  # two pages side by side on each scan
+    two_up_first: str = "left"  # which of the two comes first: left | right
+    two_up_order: str = "interleave"  # interleave (p, p+2 then p+1, p+3) | sequential (p, p+1)
 
 
 # Skew below this many degrees is not worth a resample.
@@ -96,6 +100,7 @@ class PageAnalysis:
     fill: tuple[int, int, int] | None = None  # deskew fill (lid color)
     kind: str = "page"  # page | jacket
     edge_ink: tuple[float, float] = (0.0, 0.0)  # ink along (left, right) edges of the crop
+    region: tuple[int, int, int, int] | None = None  # two-up: this page's part of the raw scan (x0, y0, x1, y1)
 
 
 @dataclass
@@ -187,6 +192,22 @@ def _rot_k(cfg: Config, idx: int, name: str, kind: str = "page") -> int:
     return (k + _page_rotate_k(idx, name, cfg.rotate_page)) % 4
 
 
+def _load_oriented(
+    path: Path, cfg: Config, idx: int, kind: str = "page", region: Any = None,
+    raw: np.ndarray | None = None,
+) -> np.ndarray:
+    """Load a scan (or use `raw`, already loaded), cut out its two-up region
+    if any, and turn it upright."""
+    img = _load_image(path) if raw is None else raw
+    if region is not None:
+        x0, y0, x1, y1 = (int(v) for v in region)
+        img = img[y0:y1, x0:x1]
+    rot_k = _rot_k(cfg, idx, path.name, kind)
+    if rot_k:
+        return rotate_90(img, rot_k)
+    return np.ascontiguousarray(img)
+
+
 def _gutter_score(gray: np.ndarray) -> float:
     h, w = gray.shape[:2]
     center = w // 2
@@ -201,19 +222,37 @@ def _gutter_score(gray: np.ndarray) -> float:
     return float(np.max(np.maximum(col, 1 - col)) - np.median(col))
 
 
-def _analyze_one(args: tuple[int, str, dict[str, Any], str]) -> dict[str, Any]:
-    i, path_s, cfg_d, kind = args
+def _analyze_one(args: tuple[Any, ...], raw: np.ndarray | None = None) -> dict[str, Any]:
+    i, path_s, cfg_d, kind = args[:4]
+    region = args[4] if len(args) > 4 else None
     cfg = Config(**cfg_d)
     path = Path(path_s)
     if kind == "jacket":
         return _analyze_jacket(i, path, cfg)
-    img = _load_image(path)
-    h, w = img.shape[:2]
+    r = _analyze_page(i, path, cfg, region, raw)
+    return r | {"region": region}
+
+
+def _analyze_group(group: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
+    """Analyze the pages of one scan (two on a two-up scan) from one decode."""
+    if len(group) == 1:
+        return [_analyze_one(group[0])]
+    raw = _load_image(Path(group[0][1]))
+    return [_analyze_one(a, raw) for a in group]
+
+
+def _by_scan(items: list[Any], key: Any) -> list[list[int]]:
+    """Positions of `items` grouped by scan, in order of first appearance."""
+    groups: dict[Any, list[int]] = {}
+    for n, item in enumerate(items):
+        groups.setdefault(key(item), []).append(n)
+    return list(groups.values())
+
+
+def _analyze_page(i: int, path: Path, cfg: Config, region: Any, raw: np.ndarray | None = None) -> dict[str, Any]:
     # Orientation
-    rot_k = _rot_k(cfg, i, path.name)
-    if rot_k:
-        img = rotate_90(img, rot_k)
-        h, w = img.shape[:2]
+    img = _load_oriented(path, cfg, i, "page", region, raw)
+    h, w = img.shape[:2]
     max_angle = 5.0 if cfg.profile_preset == "flatbed" else 8.0
     if cfg.page_detect:
         det, dscale = downscale(img, 2000)
@@ -459,19 +498,32 @@ def _plan_joins(analyses: list[PageAnalysis], cfg: Config) -> list[tuple[int, in
     return sorted(joins)
 
 
-def analyze(pages: list[Path], cfg: Config, jackets: list[Path] | None = None) -> Plan:
+def analyze(
+    pages: list[Path], cfg: Config, jackets: list[Path] | None = None,
+    regions: list[Any] | None = None,
+) -> Plan:
     """Pass 1: analyze jackets and pages and build a volume plan.
 
     Jackets come first in the plan and in the output, in the order given.
+    `regions` (two-up) gives each page its part of its scan; a scan with two
+    pages appears twice in `pages`.
     """
     cfg_d = dataclasses.asdict(cfg)
-    args = [(i + 1, str(p), cfg_d, "jacket") for i, p in enumerate(jackets or [])]
-    args += [(i + 1, str(p), cfg_d, "page") for i, p in enumerate(pages)]
-    if cfg.workers > 1 and len(args) > 1:
+    regions = regions or [None] * len(pages)
+    args: list[tuple[Any, ...]] = [(i + 1, str(p), cfg_d, "jacket") for i, p in enumerate(jackets or [])]
+    args += [(i + 1, str(p), cfg_d, "page", r) for i, (p, r) in enumerate(zip(pages, regions))]
+    # Two pages cut from one scan are analyzed together, from one decode.
+    groups = _by_scan(args, lambda a: (a[3], a[1]) if len(a) > 4 and a[4] is not None else id(a))
+    tasks = [[args[n] for n in g] for g in groups]
+    if cfg.workers > 1 and len(tasks) > 1:
         with ProcessPoolExecutor(max_workers=cfg.workers) as ex:
-            rows = list(ex.map(_analyze_one, args))
+            grouped = list(ex.map(_analyze_group, tasks))
     else:
-        rows = [_analyze_one(a) for a in args]
+        grouped = [_analyze_group(t) for t in tasks]
+    rows: list[dict[str, Any]] = [{}] * len(args)
+    for g, res in zip(groups, grouped):
+        for n, r in zip(g, res):
+            rows[n] = r
 
     analyses: list[PageAnalysis] = []
     stats_list = []
@@ -489,6 +541,7 @@ def analyze(pages: list[Path], cfg: Config, jackets: list[Path] | None = None) -
             fill=tuple(r["fill"]) if r.get("fill") is not None else None,
             kind=str(r.get("kind", "page")),
             edge_ink=tuple(r.get("edge_ink", (0.0, 0.0))),
+            region=tuple(r["region"]) if r.get("region") is not None else None,
         ))
         s = r["stats"]
         from .color import PageStats
@@ -589,7 +642,18 @@ def apply_geometry(img: np.ndarray, a: dict[str, Any], box: Box, cfg: Config) ->
     return [work]
 
 
-def render_page(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], str]) -> list[Path]:
+def render_group(group: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], str]]) -> list[list[Path]]:
+    """Render the pages of one scan (two on a two-up scan) from one decode."""
+    if len(group) == 1:
+        return [render_page(group[0])]
+    raw = _load_image(Path(group[0][1]["source"]))
+    return [render_page(t, raw) for t in group]
+
+
+def render_page(
+    args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], str],
+    raw: np.ndarray | None = None,
+) -> list[Path]:
     """Render one analyzed page at full resolution; top-level for process pool."""
     cfg_d, analysis_d, consensus_d, profile_d, out_dir = args
     cfg = Config(**cfg_d)
@@ -597,10 +661,7 @@ def render_page(args: tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict
     consensus = Box(**consensus_d)
     profile = VolumeProfile(**profile_d)
     path = Path(a["source"])
-    img = _load_image(path)
-    rot_k = _rot_k(cfg, int(a["index"]), path.name, a.get("kind", "page"))
-    if rot_k:
-        img = rotate_90(img, rot_k)
+    img = _load_oriented(path, cfg, int(a["index"]), a.get("kind", "page"), a.get("region"), raw)
 
     out_paths: list[Path] = []
     for pi, work in enumerate(apply_geometry(img, a, consensus, cfg)):
@@ -682,6 +743,27 @@ def _assemble(plan: Plan, results: list[list[Path]], cfg: Config, render_dir: Pa
     return ([cover] if cover else []) + out
 
 
+def _plan_two_up(scans: list[Path], cfg: Config) -> tuple[list[Path], list[Any]]:
+    """Find the pages on each two-up scan and list them in reading order."""
+    k = {0: 0, 90: 1, 180: 2, 270: 3}.get(int(cfg.rotate) % 360, 0)
+    args = [(str(p), k, cfg.two_up_first) for p in scans]
+    if cfg.workers > 1 and len(args) > 1:
+        with ProcessPoolExecutor(max_workers=cfg.workers) as ex:
+            found = list(ex.map(detect_regions, args))
+    else:
+        found = [detect_regions(a) for a in args]
+    singles = [p.name for p, f in zip(scans, found) if len(f) < 2]
+    if singles:
+        shown = ", ".join(singles[:5]) + (f" and {len(singles) - 5} more" if len(singles) > 5 else "")
+        print(f"note: one page found on {len(singles)} two-up scan(s): {shown}")
+    pages: list[Path] = []
+    regions: list[Any] = []
+    for s, j in two_up_order([len(f) for f in found], cfg.two_up_order):
+        pages.append(scans[s])
+        regions.append(found[s][j] if len(found[s]) > 1 else None)
+    return pages, regions
+
+
 def run(cfg: Config) -> Result:
     if cfg.output is None and not cfg.dry_run:
         raise InputError("--output is required unless --dry-run is set")
@@ -689,6 +771,10 @@ def run(cfg: Config) -> Result:
         cfg.fmt = "jpg"
     if cfg.join_parity not in {"even", "odd", "any"}:
         raise InputError("--join-parity must be even, odd, or any")
+    if cfg.two_up_first not in {"left", "right"}:
+        raise InputError("--two-up-first must be left or right")
+    if cfg.two_up_order not in {"interleave", "sequential"}:
+        raise InputError("--two-up-order must be interleave or sequential")
     try:
         parse_pairs(cfg.join)
         parse_pairs([s for s in cfg.no_join if not s.strip().isdigit()])
@@ -699,13 +785,15 @@ def run(cfg: Config) -> Result:
         jackets: list[Path] = []
         for j in cfg.jackets:
             jackets.extend(stack.enter_context(open_input(j)))
-        inputs = jackets + list(pages)
-        plan = analyze(pages, cfg, jackets)
+        regions = None
+        if cfg.two_up:
+            pages, regions = _plan_two_up(list(pages), cfg)
+        plan = analyze(pages, cfg, jackets, regions)
         if cfg.dry_run:
             _print_dry_run(plan, cfg)
             if cfg.debug_vis:
                 out_base = Path(cfg.output) if cfg.output else Path("mangaprep_debug")
-                _write_debug_vis(inputs, plan, cfg, out_base / "debug")
+                _write_debug_vis(plan, cfg, out_base / "debug")
             return Result(outputs=[], plan=plan)
         out = Path(cfg.output)  # type: ignore[arg-type]
         if out.resolve() == Path(cfg.input).resolve():
@@ -719,12 +807,17 @@ def run(cfg: Config) -> Result:
             for a, c in zip(plan.pages, plan.consensus):
                 lossless = (a.kind == "jacket") or (a.index in in_joins)
                 tasks.append((dataclasses.asdict(cfg), dataclasses.asdict(a) | {"source": str(a.source), "lossless": lossless}, dataclasses.asdict(c), dataclasses.asdict(plan.profile), str(render_dir)))
-            if cfg.workers > 1 and len(tasks) > 1:
+            groups = _by_scan(tasks, lambda t: t[1]["source"] if t[1].get("region") is not None else id(t))
+            gtasks = [[tasks[n] for n in g] for g in groups]
+            if cfg.workers > 1 and len(gtasks) > 1:
                 with ProcessPoolExecutor(max_workers=cfg.workers) as ex:
-                    results = list(tqdm(ex.map(render_page, tasks), total=len(tasks), desc="render"))
+                    grouped = list(tqdm(ex.map(render_group, gtasks), total=len(gtasks), desc="render"))
             else:
-                results = [render_page(t) for t in tqdm(tasks, desc="render")]
-            results = [[Path(p) for p in group] for group in results]
+                grouped = [render_group(t) for t in tqdm(gtasks, desc="render")]
+            results: list[list[Path]] = [[] for _ in tasks]
+            for g, res in zip(groups, grouped):
+                for n, r in zip(g, res):
+                    results[n] = [Path(p) for p in r]
             flat = _assemble(plan, results, cfg, render_dir)
             # deterministic sequential rename
             seq_paths: list[Path] = []
@@ -735,7 +828,7 @@ def run(cfg: Config) -> Result:
             outputs: list[Path] = []
             if cfg.debug_vis:
                 dbg_dir = (out.parent / "debug") if out_is_archive else (out / "debug")
-                _write_debug_vis(inputs, plan, cfg, dbg_dir)
+                _write_debug_vis(plan, cfg, dbg_dir)
             if not out_is_archive:
                 outputs = write_folder(seq_paths, out)
             else:
@@ -750,13 +843,19 @@ def run(cfg: Config) -> Result:
 
 def _print_dry_run(plan: Plan, cfg: Config) -> None:
     print(f"{'idx':>4} {'name':<24} {'size':>10} {'mode':>5} {'spread':>10} {'skew':>7} {'src':>7} {'page':>4} {'trim(l,t,r,b)':>22} {'crop(wxh)':>10} {'paperRGB->pred':>20}")
+    seen: dict[Path, int] = {}
     for a, c in zip(plan.pages, plan.consensus):
+        name = a.source.name
+        if a.region is not None:
+            # Two-up: which page of the scan, in scan order (1 = first side).
+            seen[a.source] = seen.get(a.source, 0) + 1
+            name = f"{a.source.stem[:19]}#{seen[a.source]}"
         spread = f"{'yes' if a.is_spread else 'no'}:{a.aspect:.2f}/{a.gutter_score:.2f}"
         label = f"J{a.index}" if a.kind == "jacket" else str(a.index)
         pr = tuple(int(round(x)) for x in a.paper_rgb_before)
         pred = (cfg.paper_white, cfg.paper_white, cfg.paper_white) if a.mode=='bw' else pr
         crop = f"{c.width}x{c.height}"
-        print(f"{label:>4} {a.source.name[:24]:<24} {a.width}x{a.height:>5} {a.mode:>5} {spread:>10} {a.skew:7.2f} {a.skew_source or '-':>7} {'lid' if a.page_found else '-':>4} {str(a.trim):>22} {crop:>10} {str(pr)+'->'+str(pred):>20}")
+        print(f"{label:>4} {name[:24]:<24} {a.width}x{a.height:>5} {a.mode:>5} {spread:>10} {a.skew:7.2f} {a.skew_source or '-':>7} {'lid' if a.page_found else '-':>4} {str(a.trim):>22} {crop:>10} {str(pr)+'->'+str(pred):>20}")
     if plan.joins:
         print("spreads joined (pages): " + ", ".join(f"{x}-{y}" for x, y in plan.joins))
     elif cfg.join_spreads:
@@ -765,14 +864,10 @@ def _print_dry_run(plan: Plan, cfg: Config) -> None:
     print(f"profile bw_white={p.bw_paper_white:.1f} bw_black={p.bw_black_point:.1f} color_paper={tuple(round(x,1) for x in p.color_paper_rgb)}")
 
 
-def _write_debug_vis(pages: list[Path], plan: Plan, cfg: Config, dbg_dir: Path) -> None:
+def _write_debug_vis(plan: Plan, cfg: Config, dbg_dir: Path) -> None:
     dbg_dir.mkdir(parents=True, exist_ok=True)
-    for src, a, c in zip(pages, plan.pages, plan.consensus):
-        img = _load_image(src)
-        rot_k = _rot_k(cfg, a.index, src.name, a.kind)
-        if rot_k:
-            img = rotate_90(img, rot_k)
-        before = img.copy()
+    for a, c in zip(plan.pages, plan.consensus):
+        before = _load_oriented(a.source, cfg, a.index, a.kind, a.region)
         if before.ndim == 2:
             before_vis = cv2.cvtColor(before, cv2.COLOR_GRAY2BGR)
         else:

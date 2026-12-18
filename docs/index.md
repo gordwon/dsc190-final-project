@@ -72,6 +72,9 @@ consensus crop statistics while still processing them.
 | `--join-spreads/--no-join-spreads` | Join facing pages whose art runs into the binding into one wide page; default off. |
 | `--join PAIR` / `--no-join PAIR` | Always join (`4-5`), or never join a pair (`4-5`) or page (`4`). Repeatable. |
 | `--join-parity {even,odd,any}` | Which pages face each other: `even` means 2-3, 4-5, ...; default `even`. |
+| `--two-up/--no-two-up` | Two pages side by side on each scan: cut them apart and put them in page order; default off. |
+| `--two-up-first {left,right}` | Which page of a two-up scan comes first, after `--rotate`; default `left`. |
+| `--two-up-order {interleave,sequential}` | `interleave`: pairs of scans hold pages two apart (1+3, then their backs 2+4); `sequential`: each scan holds consecutive pages (1+2); default `interleave`. |
 | `--jacket FILE` | Dust jacket or cover scan (image or 1-page PDF), placed before the pages. Repeat for more, outside first. |
 | `--jacket-rotate {0,90,180,270}` | Rotation for jackets; default same as `--rotate`. |
 | `--cover/--no-cover` | Cut the front cover out of the first jacket and put it first; default on. |
@@ -174,6 +177,16 @@ mangaprep volume.pdf --rotate 270 --split-spreads -o volume_out
 **Two-page spreads** won't lie flat across the glass, so scan each half as
 its own page, like any other page, and add `--join-spreads`. mangaprep joins
 facing pages whose art runs into the binding on both sides.
+
+**Two pages per scan** halves the number of scans for loose sheets: put two
+sheets on the glass side by side, with a strip of lid between them, and add
+`--two-up`. Each scan is cut along that strip, and each half then goes through
+exactly the same steps as a one-page scan, so quality and speed are the same.
+Flip both sheets together: scan 1 holds pages 1 and 3, scan 2 their backs,
+pages 2 and 4, and mangaprep puts them back in order (`--two-up-order
+sequential` if each scan holds consecutive pages, `--two-up-first right` if
+the earlier page is on the right). A scan with only one page on it is fine,
+for example the last sheet of a volume. Keep both pages fully on the glass.
 
 **Dust jackets** can be scanned flat (flaps folded in) on the white lid
 and passed with `--jacket`. They are found by their outline, not their color,
