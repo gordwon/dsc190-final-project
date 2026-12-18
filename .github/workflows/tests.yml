@@ -1,0 +1,33 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # uv.lock resolves different pymupdf versions below and above 3.11,
+        # so test the oldest supported Python and a current one.
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+
+      - name: Install package with pymupdf
+        run: uv sync --locked --extra pdf
+
+      - name: Run pytest
+        # -rs lists any skipped tests so a missing optional dependency is visible.
+        run: uv run pytest -rs
