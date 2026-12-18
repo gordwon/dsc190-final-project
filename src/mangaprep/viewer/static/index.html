@@ -56,6 +56,9 @@ main { padding: 4px 16px 16px; }
 .fit-width img { width: 100%; height: auto; }
 .fit-width .two img { width: 50%; }
 .no-lines img { outline: none !important; }  /* outlines: off */
+/* strip preload progress: a count in the bar and a line filling along its bottom edge */
+#bar { position: relative; }
+#loadbar { position: absolute; left: 0; bottom: -1px; height: 3px; background: #000; width: 0; transition: width .2s; }
 </style>
 </head>
 <body>
@@ -71,7 +74,10 @@ main { padding: 4px 16px 16px; }
     <span class="opt" data-key="fit">fit:<a data-v="height">height</a><a data-v="width">width</a><a data-v="original">original</a></span>
     <span class="opt" data-key="quality" title="full: the original scans, as sharp as the files allow when you zoom in (q)">quality:<a data-v="screen">screen</a><a data-v="full">full</a></span>
     <span class="opt" data-key="lines">outlines:<a data-v="on">on</a><a data-v="off">off</a></span>
+    <span class="opt" data-key="preload" title="strip layout: all fetches every page of the volume as soon as it opens, nearest pages first, so nothing loads as you scroll (p)">preload:<a data-v="all">all</a><a data-v="near">near</a></span>
+    <span id="loadtext" class="muted"></span>
     <label>scroll:<input type="range" id="spacesel" min="10" max="100" step="5"><span id="spaceval"></span></label>
+    <div id="loadbar"></div>
   </div>
   <div id="stage" tabindex="0"></div>
 </div>
@@ -80,7 +86,7 @@ main { padding: 4px 16px 16px; }
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const settings = Object.assign({ mode: "single", dir: "rtl", fit: "height", quality: "screen", lines: "on", space: 50 },
+const settings = Object.assign({ mode: "single", dir: "rtl", fit: "height", quality: "screen", lines: "on", space: 50, preload: "all" },
   (() => { try { return JSON.parse(localStorage.getItem("mp:settings")) || {}; } catch { return {}; } })());
 const saveSettings = () => { try { localStorage.setItem("mp:settings", JSON.stringify(settings)); } catch {} };
 const thumb = (vid, n = 0, w = 240) => `/thumb/${vid}/${n}?w=${w}`;
@@ -187,6 +193,7 @@ function sizeStage() {
 function layout() {
   for (const opt of document.querySelectorAll("#bar .opt"))
     for (const a of opt.children) a.classList.toggle("on", settings[opt.dataset.key] === a.dataset.v);
+  $('#bar .opt[data-key="preload"]').classList.toggle("hidden", settings.mode !== "strip");
   stage.className = "fit-" + settings.fit + (settings.lines === "off" ? " no-lines" : "");
   const n = R.vol.pages;  // room for the longest page number this volume and layout can show
   $("#pagenum").style.minWidth = (settings.mode === "double" ? `${n}-${n} / ${n}` : `${n} / ${n}`).length + "ch";
@@ -245,7 +252,7 @@ function prepare(views) {
   for (const src of ready.keys()) if (!keep.has(src)) ready.delete(src);
 }
 
-function pageImg(i, lazy, two = false) {
+function pageImg(i, lazy, two = false, deferred = false) {
   const src = pageSrc(i, two);
   let im = ready.get(src);
   ready.delete(src);
@@ -262,7 +269,9 @@ function pageImg(i, lazy, two = false) {
     im.className = R.even[i] ? "shaped even" : "shaped";
   }
   if (lazy) im.loading = "lazy";
-  if (im.getAttribute("src") !== src) im.src = src;
+  // deferred: the strip's preloader sets the src when this page's turn comes
+  if (deferred && !im.getAttribute("src")) im.dataset.src = src;
+  else if (im.getAttribute("src") !== src) im.src = src;
   return im;
 }
 
@@ -273,14 +282,56 @@ function showPage(v) {
   history.replaceState(null, "", `#/read/${R.vol.id}/${R.page + 1}`);
 }
 
-/* strip: every page in one vertical column */
+/* strip: every page in one vertical column. With preload all, every page is fetched as soon as
+   the strip opens, a few at a time, always the unloaded page nearest the one being read next
+   (so jumping ahead reorders the queue), with the count and a line along the bar showing how far
+   it has got. Pages are only fetched, not forced to decode: the browser decodes them as they come
+   on screen and may drop far-away decoded pictures, so even a volume of full-quality originals
+   doesn't hold every page in memory as a bitmap. With preload near, pages load as you scroll. */
+const PRELOAD_AT_ONCE = 4;  // leaves the browser's other connections (6 per server) free
+const loadtext = $("#loadtext"), loadbar = $("#loadbar");
+function showLoad(done, total) {
+  const busy = total && done < total;
+  loadtext.textContent = busy ? `loading ${done} / ${total}` : "";
+  loadbar.style.width = busy ? (100 * done / total) + "%" : "0";
+}
+function preloadStrip(imgs) {
+  const run = R.preload = {};  // a newer strip (or layout) cancels this one
+  const loaded = new Set(), started = new Set();
+  let active = 0;
+  const finish = i => { if (R.preload !== run) return; loaded.add(i); active--; showLoad(loaded.size, imgs.length); pump(); };
+  function pump() {
+    if (R.preload !== run) return;
+    while (active < PRELOAD_AT_ONCE && started.size < imgs.length) {
+      let best = -1;  // the unstarted page nearest the reader, ahead before behind
+      for (let d = 0; d < imgs.length && best < 0; d++)
+        for (const i of [R.page + d, R.page - d - 1]) if (i >= 0 && i < imgs.length && !started.has(i)) { best = i; break; }
+      const im = imgs[best];
+      started.add(best); active++;
+      if (im.complete && im.getAttribute("src")) { queueMicrotask(() => finish(best)); continue; }  // already here
+      im.addEventListener("load", () => finish(best), { once: true });
+      im.addEventListener("error", () => finish(best), { once: true });
+      if (!im.getAttribute("src")) im.src = im.dataset.src;
+    }
+  }
+  showLoad(0, imgs.length);
+  R.preloadPump = pump;
+  pump();
+}
 function renderStrip() {
   const col = document.createElement("div");
   col.className = "strip";
-  for (let i = 0; i < R.vol.pages; i++) col.appendChild(pageImg(i, Math.abs(i - R.page) > 2));
+  const all = settings.preload === "all";
+  const imgs = [];
+  for (let i = 0; i < R.vol.pages; i++) {
+    const near = Math.abs(i - R.page) <= 2;
+    const im = pageImg(i, !all && !near, false, all && !near);
+    imgs.push(im); col.appendChild(im);
+  }
   stage.replaceChildren(col);
   stage.scrollTop = col.children[R.page].offsetTop;
   showPage([R.page]);
+  if (all) preloadStrip(imgs); else { R.preload = null; showLoad(0, 0); }
 }
 stage.addEventListener("scroll", () => {
   if (settings.mode !== "strip" || R.raf) return;
@@ -307,6 +358,7 @@ new ResizeObserver(() => {
 
 function render() {
   if (settings.mode === "strip") return renderStrip();
+  R.preload = null; showLoad(0, 0);
   const v = R.views[R.view];
   const sp = document.createElement("div");
   sp.className = "spread" + (settings.dir === "rtl" ? " rtl" : "") + (v.length === 2 ? " two" : "");
@@ -370,6 +422,7 @@ document.addEventListener("keydown", e => {
   else if (k === "d") setSetting("dir", rtl ? "ltr" : "rtl");
   else if (k === "w") setSetting("fit", { height: "width", width: "original", original: "height" }[settings.fit]);
   else if (k === "q") setSetting("quality", settings.quality === "full" ? "screen" : "full");
+  else if (k === "p" && settings.mode === "strip") setSetting("preload", settings.preload === "all" ? "near" : "all");
   else if (k === "o") setSetting("lines", settings.lines === "on" ? "off" : "on");
   else if (k === "escape") location.hash = `#/vol/${R.vol.id}`;
   else return;
