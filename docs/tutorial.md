@@ -143,6 +143,7 @@ switches layout (single, double, strip), direction and fit.
 | Two pages were joined that shouldn't be | `--no-join 4-5` |
 | Front cover cut in the wrong place | `--no-cover` keeps just the full jacket |
 | Flatbed: page detection picks the wrong region | `--no-page-detect` falls back to strip trimming and the volume crop |
+| Panel borders bend near the binding, or a phone photo is a trapezoid | `--dewarp` flattens the page from its outline (lid, bed or table must show around it) |
 | Crop is too tight | `--padding 20` (adds pixels) or `--no-crop` |
 | Background strip still visible at an edge | raise `--edge-trim`, e.g. `--edge-trim 2` (percent) |
 | Paper too white or too gray | `--paper-white 245` |

@@ -56,3 +56,12 @@ def test_full_run_cbz(tmp_path: Path) -> None:
 def test_bad_input_exits_nonzero(tmp_path: Path) -> None:
     res = runner.invoke(app, [str(tmp_path / "missing"), "-o", str(tmp_path / "out")])
     assert res.exit_code != 0
+
+
+def test_dewarp_flag(tmp_path: Path) -> None:
+    res = runner.invoke(app, ["--help"])
+    assert "--dewarp" in res.stdout
+    inp = make_input(tmp_path)
+    res = runner.invoke(app, [str(inp), "--dry-run", "--dewarp", "--workers", "1"])
+    assert res.exit_code == 0, res.stdout
+    assert "warp" in res.stdout
