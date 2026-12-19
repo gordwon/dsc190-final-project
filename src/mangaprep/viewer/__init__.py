@@ -51,9 +51,20 @@ def launch(roots: list[Path], host: str = "127.0.0.1", port: int = 8190, open_br
 
 
 def default_roots() -> list[Path]:
-    """What to open when no path is given: ./scans if it exists, else the current folder."""
+    """What to open when no path is given: the finished volumes under ./scans.
+
+    A series folder with a ``clean`` subfolder holds raw scans, PDF copies and superseded
+    builds next to it, so only ``clean`` is opened for it. A series folder without one (such
+    as finished light-novel PDFs) is opened as it is. Without ./scans, the current folder.
+    """
     scans = Path("scans")
-    return [scans] if scans.is_dir() else [Path(".")]
+    if not scans.is_dir():
+        return [Path(".")]
+    roots: list[Path] = []
+    for series in sorted(p for p in scans.iterdir() if p.is_dir() and not p.name.startswith(".")):
+        clean = series / "clean"
+        roots.append(clean if clean.is_dir() else series)
+    return roots or [scans]
 
 
 @app.command()

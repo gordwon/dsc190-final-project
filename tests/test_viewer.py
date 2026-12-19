@@ -101,6 +101,16 @@ def test_default_roots_prefers_scans(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert default_roots() == [Path("scans")]
 
 
+def test_default_roots_opens_only_clean_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mangaprep.viewer import default_roots
+
+    monkeypatch.chdir(tmp_path)
+    for d in ("scans/manga/manga-v01", "scans/manga/clean", "scans/manga/pdf",
+              "scans/manga/superseded", "scans/novel"):
+        (tmp_path / d).mkdir(parents=True)
+    assert default_roots() == [Path("scans/manga/clean"), Path("scans/novel")]
+
+
 def test_library_groups_series_and_skips_debug(library_dir: Path) -> None:
     lib = Library([library_dir])
     lib.scan()
