@@ -12,10 +12,10 @@ import dataclasses
 import os
 import shutil
 import tempfile
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import numpy as np
@@ -29,6 +29,36 @@ from .io_handler import InputError, open_input, write_cbz, write_folder, write_p
 from .jacket import find_white_paper, front_cover, paper_crop
 from .spreads import detect_spreads, edge_ink, join_pages, parse_pairs
 from .twoup import detect_regions, two_up_order
+
+
+# Progress bars show a count only. Elapsed/remaining seconds were misleading:
+# pages differ a lot in cost (two-up scans, dewarped pages, jackets) and pool
+# results used to arrive in bursts, so the estimate jumped around.
+_BAR_FORMAT = "{desc}: {percentage:3.0f}%|{bar}| {n_fmt}/{total_fmt}"
+
+
+def _run_tasks(fn: Callable[[Any], Any], tasks: list[Any], workers: int, desc: str) -> list[Any]:
+    """Run fn over tasks (in a process pool when workers > 1), keeping task order.
+
+    The bar ticks as each task finishes, not in submission order.
+    """
+    bar = tqdm(total=len(tasks), desc=desc, bar_format=_BAR_FORMAT)
+    try:
+        if workers > 1 and len(tasks) > 1:
+            out: list[Any] = [None] * len(tasks)
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                futs = {ex.submit(fn, t): n for n, t in enumerate(tasks)}
+                for f in as_completed(futs):
+                    out[futs[f]] = f.result()
+                    bar.update()
+            return out
+        out = []
+        for t in tasks:
+            out.append(fn(t))
+            bar.update()
+        return out
+    finally:
+        bar.close()
 
 
 @dataclass
@@ -603,11 +633,7 @@ def analyze(
     # Two pages cut from one scan are analyzed together, from one decode.
     groups = _by_scan(args, lambda a: (a[3], a[1]) if len(a) > 4 and a[4] is not None else id(a))
     tasks = [[args[n] for n in g] for g in groups]
-    if cfg.workers > 1 and len(tasks) > 1:
-        with ProcessPoolExecutor(max_workers=cfg.workers) as ex:
-            grouped = list(ex.map(_analyze_group, tasks))
-    else:
-        grouped = [_analyze_group(t) for t in tasks]
+    grouped = _run_tasks(_analyze_group, tasks, cfg.workers, "analyze")
     rows: list[dict[str, Any]] = [{}] * len(args)
     for g, res in zip(groups, grouped):
         for n, r in zip(g, res):
@@ -911,11 +937,7 @@ def run(cfg: Config) -> Result:
                 tasks.append((dataclasses.asdict(cfg), dataclasses.asdict(a) | {"source": str(a.source), "lossless": lossless}, dataclasses.asdict(c), dataclasses.asdict(plan.profile), str(render_dir)))
             groups = _by_scan(tasks, lambda t: t[1]["source"] if t[1].get("region") is not None else id(t))
             gtasks = [[tasks[n] for n in g] for g in groups]
-            if cfg.workers > 1 and len(gtasks) > 1:
-                with ProcessPoolExecutor(max_workers=cfg.workers) as ex:
-                    grouped = list(tqdm(ex.map(render_group, gtasks), total=len(gtasks), desc="render"))
-            else:
-                grouped = [render_group(t) for t in tqdm(gtasks, desc="render")]
+            grouped = _run_tasks(render_group, gtasks, cfg.workers, "render")
             results: list[list[Path]] = [[] for _ in tasks]
             for g, res in zip(groups, grouped):
                 for n, r in zip(g, res):
