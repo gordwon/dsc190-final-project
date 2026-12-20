@@ -81,3 +81,13 @@ def test_match_seam_tone_evens_step_but_leaves_different_art() -> None:
     diff_r = np.full((900, 800), 160, np.uint8)  # 30 levels: different art
     l3, r3 = match_seam_tone(left, diff_r)
     assert np.array_equal(l3, left) and np.array_equal(r3, diff_r)
+
+
+def test_blank_strip_thin_lid_strip_vs_balloon() -> None:
+    from mangaprep.spreads import blank_strip
+    page = np.full((1200, 1000), 150, np.uint8)
+    page[900:, -6:] = 254  # thin lid strip at the seam, lower part only
+    assert blank_strip(page, "right") == 6
+    balloon = np.full((1200, 1000), 150, np.uint8)
+    balloon[100:400, -200:] = 254  # white balloon reaching the seam
+    assert blank_strip(balloon, "right") == 0

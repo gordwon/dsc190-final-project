@@ -106,6 +106,8 @@ def join_pages(first: np.ndarray, second: np.ndarray, reading_order: str = "rtl"
     # would show as a white line down the middle of the spread.
     left = left[:, :left.shape[1] - inner_margin(left, "right")]
     right = right[:, inner_margin(right, "left"):]
+    left = left[:, :left.shape[1] - blank_strip(left, "right")]
+    right = right[:, blank_strip(right, "left"):]
     dy = seam_offset(left, right)
     if dy:
         # Keep only the rows both halves cover once the right half is moved
@@ -269,3 +271,35 @@ def match_seam_tone(left: np.ndarray, right: np.ndarray) -> tuple[np.ndarray, np
 
 TONE_STEP_MIN = 6.0  # grey levels of step at the seam before tones are evened out
 TONE_STEP_MAX = 20.0  # a larger step means the two sides simply show different art
+
+
+STRIP_MAX = 0.01  # widest blank strip blank_strip removes, as a share of the page width
+STRIP_BANDS = 6
+
+
+def blank_strip(page: np.ndarray, side: str) -> int:
+    """Width of a thin pure-white strip along the seam side, in any band.
+
+    What is left of the scanner lid at a torn edge is pure white, thin, and
+    runs along the edge. A balloon or white panel touching the seam is
+    white too, but it goes on well into the page, so a column counts only
+    where it is clearly whiter than the page just inside the strip.
+    """
+    g = page if page.ndim == 2 else cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
+    h, w = g.shape[:2]
+    n = max(3, int(round(STRIP_MAX * w)))
+    depth = n + 25
+    strip = g[:, :depth] if side == "left" else g[:, w - depth:][:, ::-1]
+    best = 0
+    for b in range(STRIP_BANDS):
+        band = strip[b * h // STRIP_BANDS:(b + 1) * h // STRIP_BANDS]
+        white = (band >= 250).mean(axis=0)
+        inside = float(np.median(white[n:]))
+        # A wedge is white over part of the band only: a column counts while
+        # it is clearly whiter than the page just inside the strip.
+        k = 0
+        while k < n and white[k] > inside + 0.3:
+            k += 1
+        if k and white[0] > 0.6:
+            best = max(best, k)
+    return best

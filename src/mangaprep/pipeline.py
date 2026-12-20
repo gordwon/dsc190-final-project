@@ -112,6 +112,8 @@ class Config:
 
 # Skew below this many degrees is not worth a resample.
 ROT_EPS = 0.03
+SPREAD_SEAM_INSET = 0.006  # share of a spread half's width cut off its seam side
+SPREAD_SEAM_MAX = 0.03  # most of a spread half's width the seam side may move in
 EDGE_TOP_MAX_DIFF = 0.5  # deg a spread half's top edge may differ from its print estimate
 SKEW_WIDE_RANGE = 3.0  # deg around the paper edge searched when the narrow window finds no peak
 
@@ -445,6 +447,28 @@ def _analyze_found_page(
     pct = 0.003 if cfg.edge_trim is None else max(0.0, cfg.edge_trim) / 100.0
     inset = int(round(pct * min(ib.width, ib.height)))
     ib = Box(ib.x0 + inset, ib.y0 + inset, ib.x1 - inset, ib.y1 - inset)
+    if i in cfg.edge_skew_pages:
+        # A spread half's seam side is the edge it was cut or torn out of the
+        # binding along: a ragged band of fibres with lid showing between
+        # them, which reads as a white line down the middle of the spread.
+        # Facing pages start on an even page; in a right-to-left book the
+        # even page is the right-hand one, so its seam is on its left.
+        # The cut edge need not be square to the top edge the half was turned
+        # by, so the seam side is also moved in until its whole height lies on
+        # paper, else a wedge of lid shows down the seam.
+        seam_left = (i % 2 == 0) == (cfg.reading_order == "rtl")
+        if cfg.join_parity == "odd":
+            seam_left = not seam_left
+        cut = int(round(SPREAD_SEAM_INSET * ib.width))
+        limit = int(round(SPREAD_SEAM_MAX * ib.width))
+        col = (lambda x: mask[ib.y0:ib.y1, x]) if mask.size else None
+        x = ib.x0 + cut if seam_left else ib.x1 - 1 - cut
+        step = 1 if seam_left else -1
+        moved = cut
+        while col is not None and moved < limit and float(col(x).mean()) < 0.999:
+            x += step
+            moved += 1
+        ib = Box(x, ib.y0, ib.x1, ib.y1) if seam_left else Box(ib.x0, ib.y0, x + 1, ib.y1)
     box_full = Box(
         int(np.ceil(ib.x0 / dscale)), int(np.ceil(ib.y0 / dscale)),
         int(np.floor(ib.x1 / dscale)), int(np.floor(ib.y1 / dscale)),
