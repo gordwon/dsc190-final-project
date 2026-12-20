@@ -83,11 +83,34 @@ def test_match_seam_tone_evens_step_but_leaves_different_art() -> None:
     assert np.array_equal(l3, left) and np.array_equal(r3, diff_r)
 
 
-def test_blank_strip_thin_lid_strip_vs_balloon() -> None:
-    from mangaprep.spreads import blank_strip
+def test_fill_blank_strip_paints_lid_strip_and_keeps_balloon() -> None:
+    from mangaprep.spreads import fill_blank_strip
     page = np.full((1200, 1000), 150, np.uint8)
     page[900:, -6:] = 254  # thin lid strip at the seam, lower part only
-    assert blank_strip(page, "right") == 6
+    out = fill_blank_strip(page, "right")
+    assert out.shape == page.shape
+    assert out[900:, -6:].max() < 200 and np.array_equal(out[:800], page[:800])
     balloon = np.full((1200, 1000), 150, np.uint8)
     balloon[100:400, -200:] = 254  # white balloon reaching the seam
-    assert blank_strip(balloon, "right") == 0
+    assert np.array_equal(fill_blank_strip(balloon, "right"), balloon)
+
+
+def test_seam_sides_follow_the_planned_pairs_not_parity(tmp_path) -> None:
+    """An odd forced pair (3-4) still gets its seam sides right: in a
+    right-to-left book the first page of a pair meets the other with its left."""
+    import cv2
+    from test_page_detect import make_page, place_on_glass
+    from mangaprep.pipeline import Config, analyze
+    d = tmp_path / "inp"
+    d.mkdir()
+    for k in range(1, 5):
+        cv2.imwrite(str(d / f"p{k}.png"), place_on_glass(make_page(seed=k), corner="tr", tilt=0.0, dust=False))
+    pages = sorted(d.glob("*.png"))
+    plain = analyze(pages, Config(input=str(d), workers=1))
+    joined = analyze(pages, Config(input=str(d), workers=1, join=["3-4"]))
+    w0 = {a.index: a.content for a in plain.pages}
+    w1 = {a.index: a.content for a in joined.pages}
+    assert joined.joins == [(3, 4)]
+    assert w1[3].x0 > w0[3].x0 and w1[3].x1 == w0[3].x1  # page 3: cut on its left
+    assert w1[4].x1 < w0[4].x1 and w1[4].x0 == w0[4].x0  # page 4: cut on its right
+    assert w1[1] == w0[1] and w1[2] == w0[2]

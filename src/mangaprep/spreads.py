@@ -106,8 +106,8 @@ def join_pages(first: np.ndarray, second: np.ndarray, reading_order: str = "rtl"
     # would show as a white line down the middle of the spread.
     left = left[:, :left.shape[1] - inner_margin(left, "right")]
     right = right[:, inner_margin(right, "left"):]
-    left = left[:, :left.shape[1] - blank_strip(left, "right")]
-    right = right[:, blank_strip(right, "left"):]
+    left = fill_blank_strip(left, "right")
+    right = fill_blank_strip(right, "left")
     dy = seam_offset(left, right)
     if dy:
         # Keep only the rows both halves cover once the right half is moved
@@ -274,32 +274,41 @@ TONE_STEP_MAX = 20.0  # a larger step means the two sides simply show different 
 
 
 STRIP_MAX = 0.01  # widest blank strip blank_strip removes, as a share of the page width
-STRIP_BANDS = 6
+STRIP_BANDS = 12
 
 
-def blank_strip(page: np.ndarray, side: str) -> int:
-    """Width of a thin pure-white strip along the seam side, in any band.
+def fill_blank_strip(page: np.ndarray, side: str) -> np.ndarray:
+    """Fill a thin pure-white strip along the seam side from the art beside it.
 
     What is left of the scanner lid at a torn edge is pure white, thin, and
-    runs along the edge. A balloon or white panel touching the seam is
-    white too, but it goes on well into the page, so a column counts only
-    where it is clearly whiter than the page just inside the strip.
+    runs along the edge, often only part of the way down. In each of twelve
+    bands a column counts while it is clearly whiter than the page just
+    inside the strip (a balloon or white panel reaching the seam goes on
+    into the page and so is not); the white pixels of those columns are
+    painted in from their surroundings, in that band only, so nothing is cut
+    and the halves still meet where they did.
     """
     g = page if page.ndim == 2 else cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
     h, w = g.shape[:2]
     n = max(3, int(round(STRIP_MAX * w)))
     depth = n + 25
-    strip = g[:, :depth] if side == "left" else g[:, w - depth:][:, ::-1]
-    best = 0
+    mask = np.zeros((h, w), np.uint8)
     for b in range(STRIP_BANDS):
-        band = strip[b * h // STRIP_BANDS:(b + 1) * h // STRIP_BANDS]
+        y0, y1 = b * h // STRIP_BANDS, (b + 1) * h // STRIP_BANDS
+        band = g[y0:y1, :depth] if side == "left" else g[y0:y1, w - depth:][:, ::-1]
         white = (band >= 250).mean(axis=0)
         inside = float(np.median(white[n:]))
-        # A wedge is white over part of the band only: a column counts while
-        # it is clearly whiter than the page just inside the strip.
         k = 0
         while k < n and white[k] > inside + 0.3:
             k += 1
-        if k and white[0] > 0.6:
-            best = max(best, k)
-    return best
+        if not k:
+            continue
+        cols = slice(0, k) if side == "left" else slice(w - k, w)
+        mask[y0:y1, cols] = (g[y0:y1, cols] >= 250).astype(np.uint8) * 255
+    if not mask.any():
+        return page
+    # Paint only a window around the strip: inpainting is slow on a page.
+    x0, x1 = (0, depth + 16) if side == "left" else (w - depth - 16, w)
+    out = page.copy()
+    out[:, x0:x1] = cv2.inpaint(np.ascontiguousarray(page[:, x0:x1]), np.ascontiguousarray(mask[:, x0:x1]), 3, cv2.INPAINT_TELEA)
+    return out

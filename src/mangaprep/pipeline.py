@@ -105,9 +105,9 @@ class Config:
     two_up_first: str = "left"  # which of the two comes first: left | right
     two_up_order: str = "interleave"  # interleave (p, p+2 then p+1, p+3) | sequential (p, p+1)
     dewarp: bool = False  # flatten curled pages and undo perspective from the page outline
-    # Pages straightened by their top paper edge (set internally for the two
-    # halves of a joined spread, so both follow the book's shared trim edge).
-    edge_skew_pages: list[int] = field(default_factory=list)
+    # Halves of joined spreads, page -> the side of it that meets the other
+    # half ("left"/"right"); set internally once the joins are planned.
+    seam_sides: dict[int, str] = field(default_factory=dict)
 
 
 # Skew below this many degrees is not worth a resample.
@@ -427,7 +427,7 @@ def _analyze_found_page(
     pb = page.box
     fb = Box(*(int(round(v / dscale)) for v in (pb.x0, pb.y0, pb.x1, pb.y1))).clamp(w, h)
     skew, source = _page_skew(img, fb, page, max_angle) if cfg.deskew else (0.0, "")
-    if cfg.deskew and i in cfg.edge_skew_pages and "top" in page.side_angles:
+    if cfg.deskew and i in cfg.seam_sides and "top" in page.side_angles:
         # One half of a spread: both halves were trimmed together at the top,
         # so their top edges are one straight line across the spread. Turning
         # each by its own top edge keeps art that runs across the seam in
@@ -447,27 +447,25 @@ def _analyze_found_page(
     pct = 0.003 if cfg.edge_trim is None else max(0.0, cfg.edge_trim) / 100.0
     inset = int(round(pct * min(ib.width, ib.height)))
     ib = Box(ib.x0 + inset, ib.y0 + inset, ib.x1 - inset, ib.y1 - inset)
-    if i in cfg.edge_skew_pages:
+    if i in cfg.seam_sides:
         # A spread half's seam side is the edge it was cut or torn out of the
         # binding along: a ragged band of fibres with lid showing between
         # them, which reads as a white line down the middle of the spread.
-        # Facing pages start on an even page; in a right-to-left book the
-        # even page is the right-hand one, so its seam is on its left.
         # The cut edge need not be square to the top edge the half was turned
-        # by, so the seam side is also moved in until its whole height lies on
-        # paper, else a wedge of lid shows down the seam.
-        seam_left = (i % 2 == 0) == (cfg.reading_order == "rtl")
-        if cfg.join_parity == "odd":
-            seam_left = not seam_left
+        # by either, so the seam side is moved in until its whole height lies
+        # on paper. A tear deeper than the limit never gets there; then only
+        # the fixed inset is kept rather than cutting art all the way down.
+        seam_left = cfg.seam_sides[i] == "left"
         cut = int(round(SPREAD_SEAM_INSET * ib.width))
         limit = int(round(SPREAD_SEAM_MAX * ib.width))
-        col = (lambda x: mask[ib.y0:ib.y1, x]) if mask.size else None
-        x = ib.x0 + cut if seam_left else ib.x1 - 1 - cut
         step = 1 if seam_left else -1
-        moved = cut
-        while col is not None and moved < limit and float(col(x).mean()) < 0.999:
+        start = ib.x0 + cut if seam_left else ib.x1 - 1 - cut
+        x, moved = start, cut
+        while moved < limit and float(mask[ib.y0:ib.y1, x].mean()) < 0.999:
             x += step
             moved += 1
+        if moved >= limit:
+            x = start
         ib = Box(x, ib.y0, ib.x1, ib.y1) if seam_left else Box(ib.x0, ib.y0, x + 1, ib.y1)
     box_full = Box(
         int(np.ceil(ib.x0 / dscale)), int(np.ceil(ib.y0 / dscale)),
@@ -728,7 +726,12 @@ def analyze(
     halves = {i for pair in joins for i in pair}
     redo = [n for n, a in enumerate(analyses) if a.kind == "page" and a.index in halves and a.page_found]
     if redo and cfg.deskew:
-        cfg_j = dict(cfg_d, edge_skew_pages=sorted(halves))
+        # In each pair the first (earlier) page sits on the right in a
+        # right-to-left book, so it meets the other half with its left side.
+        first_side = "left" if cfg.reading_order == "rtl" else "right"
+        other = {"left": "right", "right": "left"}[first_side]
+        sides = {a: first_side for a, _ in joins} | {b: other for _, b in joins}
+        cfg_j = dict(cfg_d, seam_sides=sides)
         jargs = [tuple(args[n][:2]) + (cfg_j,) + tuple(args[n][3:]) for n in redo]
         jgroups = _by_scan(jargs, lambda a: (a[3], a[1]) if len(a) > 4 and a[4] is not None else id(a))
         jres = _run_tasks(_analyze_group, [[jargs[k] for k in g] for g in jgroups], cfg.workers, "spreads")
