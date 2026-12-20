@@ -301,8 +301,8 @@ def fill_blank_strip(page: np.ndarray, side: str) -> np.ndarray:
         k = 0
         while k < n and white[k] > inside + 0.3:
             k += 1
-        if not k or k >= n:
-            continue  # none, or white past the window: a gutter, not a strip
+        if not k or k >= n or white[0] < 0.95:
+            continue  # none; white past the window (a gutter); or not solid down the band (art)
         k = min(n, k + 2)  # and the light fringe beside it
         if out is page:
             out = page.copy()

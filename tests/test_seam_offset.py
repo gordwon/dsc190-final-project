@@ -114,3 +114,16 @@ def test_seam_sides_follow_the_planned_pairs_not_parity(tmp_path) -> None:
     assert w1[3].x0 > w0[3].x0 and w1[3].x1 == w0[3].x1  # page 3: cut on its left
     assert w1[4].x1 < w0[4].x1 and w1[4].x0 == w0[4].x0  # page 4: cut on its right
     assert w1[1] == w0[1] and w1[2] == w0[2]
+
+
+def test_fill_blank_strip_copies_art_and_skips_partial_white() -> None:
+    from mangaprep.spreads import fill_blank_strip
+    page = np.zeros((1200, 1000), np.uint8)
+    page[:, :] = (np.arange(1000) % 7 * 20 + 60).astype(np.uint8)[None, :]  # textured art
+    page[:, -6:] = 254  # solid lid strip down the whole edge
+    out = fill_blank_strip(page, "right")
+    assert out[:, -6:].max() < 250 and np.array_equal(out[:, :-8], page[:, :-8])
+    art = page.copy()
+    art[:, -6:] = page[:, -14:-8]
+    art[::5, -20:] = 254  # white touching the seam in only some rows: art, not a strip
+    assert np.array_equal(fill_blank_strip(art, "right"), art)
