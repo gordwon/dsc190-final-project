@@ -784,6 +784,22 @@ def page_mask(img_small: np.ndarray, bg_lab: tuple[float, float, float], tol: fl
     if n <= 1:
         return np.zeros(fg.shape, bool)
     i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    page = labels == i
+    # A page pushed into a corner of the glass touches the scanner's dark
+    # edge strip, a band a few px wide along the glass border; joined to the
+    # page it stretches the page box to the scan edge, and the real edges
+    # then sit too deep to be traced. Opening by a few percent of the image
+    # removes such thin bands (the image border counts as background, so a
+    # band lying on the border is removed too) while a page's corners, which
+    # the square kernel fits into, and notches or tears, which it cannot
+    # widen, stay as they are.
+    k = max(5, int(round(min(page.shape) * 0.03)) | 1)
+    opened = cv2.morphologyEx(page.astype(np.uint8), cv2.MORPH_OPEN, np.ones((k, k), np.uint8),
+                              borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
+    if n <= 1:
+        return page
+    i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
     return labels == i
 
 
