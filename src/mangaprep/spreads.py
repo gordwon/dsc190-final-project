@@ -106,7 +106,6 @@ def join_pages(first: np.ndarray, second: np.ndarray, reading_order: str = "rtl"
     # would show as a white line down the middle of the spread.
     left = left[:, :left.shape[1] - inner_margin(left, "right")]
     right = right[:, inner_margin(right, "left"):]
-    left, right = match_seam_tone(left, right)
     dy = seam_offset(left, right)
     if dy:
         # Keep only the rows both halves cover once the right half is moved
@@ -115,6 +114,7 @@ def join_pages(first: np.ndarray, second: np.ndarray, reading_order: str = "rtl"
             left, right = left[dy:], right[:h - dy]
         else:
             left, right = left[:h + dy], right[-dy:]
+    left, right = match_seam_tone(left, right)  # on rows that now belong together
     return np.hstack([left, right])
 
 
@@ -185,8 +185,7 @@ def inner_margin(page: np.ndarray, side: str) -> int:
     """Columns of bare paper or blank wedge along the seam side of a spread half.
 
     Checked in three bands down the page, since the sliver is often a narrow
-    wedge (the page was turned a little after the crop was fitted), and the
-    widest is removed. In a band a column counts as blank while it is either
+    wedge; the width shared by at least two bands is removed. In a band a column counts as blank while it is either
     much lighter than the art just inside it, or blank white where the page's
     own paper is darker than that (a fill wedge, not paper).
     """
@@ -194,7 +193,7 @@ def inner_margin(page: np.ndarray, side: str) -> int:
     h, w = g.shape[:2]
     n = max(4, int(round(MARGIN_MAX * w)))
     strip = g[:, :3 * n] if side == "left" else g[:, w - 3 * n:][:, ::-1]
-    k_max = 0
+    ks = []
     for b in range(3):
         band = strip[b * h // 3:(b + 1) * h // 3].astype(np.float32)
         mean = band.mean(axis=0)
@@ -208,8 +207,11 @@ def inner_margin(page: np.ndarray, side: str) -> int:
             if not (lighter or blank):
                 break
             k += 1
-        k_max = max(k_max, k)
-    return k_max
+        ks.append(k)
+    # A cut sliver runs down the whole page (often as a wedge, widest at one
+    # end); a blank patch in one band only is art (a balloon, a gutter
+    # margin in one panel). Trim what at least two of the three bands share.
+    return sorted(ks)[1]
 
 
 def match_seam_tone(left: np.ndarray, right: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -233,8 +235,8 @@ def match_seam_tone(left: np.ndarray, right: np.ndarray) -> tuple[np.ndarray, np
     mr = np.median(gr[:h, bw:3 * bw], axis=1).astype(np.float32)
     diff = mr - ml
     valid = (np.abs(diff) <= TONE_STEP_MAX) & ((ml < 235) | (mr < 235))
-    if valid.mean() < 0.2:
-        return left, right
+    if valid.mean() < 0.4:
+        return left, right  # mostly different art on the two sides
     d = np.where(valid, diff, 0.0).astype(np.float32)
     wgt = valid.astype(np.float32)
     sig = max(5.0, h / 40.0)
@@ -266,4 +268,4 @@ def match_seam_tone(left: np.ndarray, right: np.ndarray) -> tuple[np.ndarray, np
 
 
 TONE_STEP_MIN = 6.0  # grey levels of step at the seam before tones are evened out
-TONE_STEP_MAX = 40.0  # a larger step means the two sides simply show different art
+TONE_STEP_MAX = 20.0  # a larger step means the two sides simply show different art

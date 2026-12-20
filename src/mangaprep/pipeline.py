@@ -112,6 +112,7 @@ class Config:
 
 # Skew below this many degrees is not worth a resample.
 ROT_EPS = 0.03
+EDGE_TOP_MAX_DIFF = 0.5  # deg a spread half's top edge may differ from its print estimate
 SKEW_WIDE_RANGE = 3.0  # deg around the paper edge searched when the narrow window finds no peak
 
 
@@ -423,15 +424,17 @@ def _analyze_found_page(
     h, w = img.shape[:2]
     pb = page.box
     fb = Box(*(int(round(v / dscale)) for v in (pb.x0, pb.y0, pb.x1, pb.y1))).clamp(w, h)
+    skew, source = _page_skew(img, fb, page, max_angle) if cfg.deskew else (0.0, "")
     if cfg.deskew and i in cfg.edge_skew_pages and "top" in page.side_angles:
         # One half of a spread: both halves were trimmed together at the top,
         # so their top edges are one straight line across the spread. Turning
-        # each by its own top edge keeps art that runs across the seam in line,
-        # where independent content estimates can differ by a fraction of a
-        # degree and break it.
-        skew, source = round(float(page.side_angles["top"]), 2), "edge-top"
-    else:
-        skew, source = _page_skew(img, fb, page, max_angle) if cfg.deskew else (0.0, "")
+        # each by its own top edge keeps art that runs across the seam in
+        # line, where independent estimates can differ by a fraction of a
+        # degree and break it. Only when the print agrees with that edge,
+        # since on loose sheets the print can sit a degree off the cut.
+        top = round(float(page.side_angles["top"]), 2)
+        if abs(top - skew) <= EDGE_TOP_MAX_DIFF:
+            skew, source = top, "edge-top"
     # Rotate the detection image with lid-colored fill, so rotation wedges and
     # the tilted paper edges both read as background, then take the largest
     # box that lies inside the page.
@@ -756,7 +759,7 @@ def analyze(
         for i, a in enumerate(analyses):
             if a.page_found:
                 consensus[i] = a.content
-    return Plan(pages=analyses, profile=profile, consensus=consensus, joins=_plan_joins(analyses, cfg))
+    return Plan(pages=analyses, profile=profile, consensus=consensus, joins=joins)
 
 
 def _consensus_with_outlier_guard(boxes: list[Box], sizes: list[tuple[int, int]]) -> list[Box]:

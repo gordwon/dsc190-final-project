@@ -51,3 +51,33 @@ def test_inner_margin_trims_bare_paper_sliver() -> None:
     assert inner_margin(page, "left") == 0
     light = np.full((800, 1000), 250, np.uint8)
     assert inner_margin(light, "right") == 0
+
+
+def test_inner_margin_ignores_blank_patch_in_one_band() -> None:
+    from mangaprep.spreads import inner_margin
+    page = np.full((900, 1000), 90, np.uint8)
+    page[:300, -25:] = 245  # white gutter margin in the top panel only
+    assert inner_margin(page, "right") == 0
+    tone = np.full((900, 1000), 120, np.uint8)
+    tone[400:560, -20:] = 252  # white balloon touching the seam
+    assert inner_margin(tone, "right") == 0
+
+
+def test_inner_margin_trims_wedge_shared_by_two_bands() -> None:
+    from mangaprep.spreads import inner_margin
+    page = np.full((900, 1000), 90, np.uint8)
+    for y in range(900):  # blank wedge 18 px wide at the top narrowing to 3
+        page[y, 1000 - (18 - y * 15 // 899):] = 250
+    assert 8 <= inner_margin(page, "right") <= 14
+
+
+def test_match_seam_tone_evens_step_but_leaves_different_art() -> None:
+    from mangaprep.spreads import match_seam_tone
+    left = np.full((900, 800), 130, np.uint8)
+    right = np.full((900, 800), 140, np.uint8)
+    l2, r2 = match_seam_tone(left, right)
+    assert abs(int(l2[450, -1]) - int(r2[450, 0])) <= 2
+    assert l2[450, 0] == 130 and r2[450, -1] == 140  # far from the seam: untouched
+    diff_r = np.full((900, 800), 160, np.uint8)  # 30 levels: different art
+    l3, r3 = match_seam_tone(left, diff_r)
+    assert np.array_equal(l3, left) and np.array_equal(r3, diff_r)
