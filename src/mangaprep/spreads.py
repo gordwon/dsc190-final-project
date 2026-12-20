@@ -273,7 +273,7 @@ TONE_STEP_MIN = 6.0  # grey levels of step at the seam before tones are evened o
 TONE_STEP_MAX = 20.0  # a larger step means the two sides simply show different art
 
 
-STRIP_MAX = 0.01  # widest blank strip blank_strip removes, as a share of the page width
+STRIP_MAX = 0.01  # widest blank strip fill_blank_strip fills, as a share of the page width
 STRIP_BANDS = 12
 
 
@@ -284,15 +284,15 @@ def fill_blank_strip(page: np.ndarray, side: str) -> np.ndarray:
     runs along the edge, often only part of the way down. In each of twelve
     bands a column counts while it is clearly whiter than the page just
     inside the strip (a balloon or white panel reaching the seam goes on
-    into the page and so is not); the white pixels of those columns are
-    painted in from their surroundings, in that band only, so nothing is cut
-    and the halves still meet where they did.
+    into the page and so is not); those columns are filled with a copy of
+    the art just inside them, in that band only, so nothing is cut and the
+    halves still meet where they did.
     """
     g = page if page.ndim == 2 else cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
     h, w = g.shape[:2]
     n = max(3, int(round(STRIP_MAX * w)))
     depth = n + 25
-    mask = np.zeros((h, w), np.uint8)
+    out = page
     for b in range(STRIP_BANDS):
         y0, y1 = b * h // STRIP_BANDS, (b + 1) * h // STRIP_BANDS
         band = g[y0:y1, :depth] if side == "left" else g[y0:y1, w - depth:][:, ::-1]
@@ -301,14 +301,16 @@ def fill_blank_strip(page: np.ndarray, side: str) -> np.ndarray:
         k = 0
         while k < n and white[k] > inside + 0.3:
             k += 1
-        if not k:
-            continue
-        cols = slice(0, k) if side == "left" else slice(w - k, w)
-        mask[y0:y1, cols] = (g[y0:y1, cols] >= 250).astype(np.uint8) * 255
-    if not mask.any():
-        return page
-    # Paint only a window around the strip: inpainting is slow on a page.
-    x0, x1 = (0, depth + 16) if side == "left" else (w - depth - 16, w)
-    out = page.copy()
-    out[:, x0:x1] = cv2.inpaint(np.ascontiguousarray(page[:, x0:x1]), np.ascontiguousarray(mask[:, x0:x1]), 3, cv2.INPAINT_TELEA)
+        if not k or k >= n:
+            continue  # none, or white past the window: a gutter, not a strip
+        k = min(n, k + 2)  # and the light fringe beside it
+        if out is page:
+            out = page.copy()
+        # Fill the strip with the k columns just inside it, so the grain and
+        # lines next to the strip carry on into it (a smooth inpaint reads as
+        # a pale smear, a mirror image as a visible fold).
+        if side == "left":
+            out[y0:y1, :k] = page[y0:y1, k:2 * k]
+        else:
+            out[y0:y1, w - k:] = page[y0:y1, w - 2 * k:w - k]
     return out
