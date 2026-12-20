@@ -110,6 +110,22 @@ def test_find_page_in_corner_ignores_dust(corner: str) -> None:
     assert pf.edge_angle is not None and abs(pf.edge_angle - 0.5) < 0.1
 
 
+def test_find_page_ignores_dark_glass_edge_strip() -> None:
+    """A page pushed into the glass corner touches the scanner's dark edge
+    strip; the strip must not stretch the page box to the scan edge."""
+    img = place_on_glass(make_page(), corner="bl", dust=False)
+    ch = img.shape[0]
+    top = ch - PAGE_H + 15  # where the page starts
+    img[:top + 5, :8] = (40, 40, 40)  # dark band down the left glass edge, joined to the page
+    img[:5, :300] = (40, 40, 40)  # and along the top edge in that corner
+    pf = find_page(img)
+    assert pf is not None
+    b = pf.box
+    assert abs(b.y0 - top) < 30, b
+    assert PAGE_H - 40 <= b.height <= PAGE_H + 30
+    assert "top" in pf.edge_sides and pf.edge_angle is not None and abs(pf.edge_angle - 0.5) < 0.1
+
+
 def test_find_page_none_without_lid() -> None:
     # Already-cropped page: nothing but paper at the border.
     assert find_page(make_page()) is None

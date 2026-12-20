@@ -272,7 +272,11 @@ def normalize_bw(
     """
     gray = _to_gray(img)
     flat = flatten_background(gray, 1.0).astype(np.float32)
-    p = float(np.median(flat[flat >= np.percentile(flat, 70)]))
+    # Paper level: the brightest 30% of a page is paper on most pages, but on
+    # a page covered mostly in grey tone it is the tone, which would then be
+    # stretched to white. Take only pixels near the page's top level.
+    top = float(np.percentile(flat, 99.0))
+    p = float(np.median(flat[flat >= max(np.percentile(flat, 70), 0.9 * top)]))
     in_white = 0.93 * p
     in_black = float(np.percentile(flat, 0.3))
     vol_black = float(getattr(profile, "bw_black_median", profile.bw_black_point))

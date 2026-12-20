@@ -7,7 +7,7 @@ page does not distort the whole volume.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
@@ -736,6 +736,7 @@ class PageFind:
     edge_angle: float | None
     edge_sides: tuple[str, ...]
     tol: float = 8.0  # background color tolerance (dE) used for this scan
+    side_angles: dict = field(default_factory=dict)  # correction measured from each straight side alone
 
 
 def _lab_star(bgr: np.ndarray) -> np.ndarray:
@@ -784,6 +785,22 @@ def page_mask(img_small: np.ndarray, bg_lab: tuple[float, float, float], tol: fl
     if n <= 1:
         return np.zeros(fg.shape, bool)
     i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    page = labels == i
+    # A page pushed into a corner of the glass touches the scanner's dark
+    # edge strip, a band a few px wide along the glass border; joined to the
+    # page it stretches the page box to the scan edge, and the real edges
+    # then sit too deep to be traced. Opening by a few percent of the image
+    # removes such thin bands (the image border counts as background, so a
+    # band lying on the border is removed too) while a page's corners, which
+    # the square kernel fits into, and notches or tears, which it cannot
+    # widen, stay as they are.
+    k = max(5, int(round(min(page.shape) * 0.03)) | 1)
+    opened = cv2.morphologyEx(page.astype(np.uint8), cv2.MORPH_OPEN, np.ones((k, k), np.uint8),
+                              borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
+    if n <= 1:
+        return page
+    i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
     return labels == i
 
 
@@ -803,7 +820,7 @@ def _robust_line(t: np.ndarray, s: np.ndarray) -> tuple[float, float, float] | N
     return float(a), float(keep.mean()), float(np.std(r[keep]))
 
 
-def page_edge_angle(mask: np.ndarray, box: Box) -> tuple[float | None, tuple[str, ...]]:
+def page_edge_angle(mask: np.ndarray, box: Box, per_side: dict | None = None) -> tuple[float | None, tuple[str, ...]]:
     """Skew correction from the page's straight edges in `mask`.
 
     Each side of `box` is traced (first page pixel scanning inward). Samples
@@ -854,6 +871,8 @@ def page_edge_angle(mask: np.ndarray, box: Box) -> tuple[float | None, tuple[str
         corr = {"top": ang, "bottom": -ang, "left": -ang, "right": ang}[side]
         votes.append((corr, len(t) * frac / (resid + 0.3)))
         sides.append(side)
+        if per_side is not None:
+            per_side[side] = corr
     if not votes:
         return None, ()
     v = np.array(votes)
@@ -956,12 +975,13 @@ def find_page(
     d_in = np.linalg.norm(pl - bg, axis=1)
     if float(np.mean(d_in < tol)) > 0.03:
         return None
-    angle, sides = page_edge_angle(mask, box)
+    side_angles: dict = {}
+    angle, sides = page_edge_angle(mask, box, side_angles)
     if not sides:
         return None  # no straight edge against the background: not a lid
     bg_bgr = tuple(int(v) for v in np.median(bgr.reshape(-1, 3)[
         background_mask(bgr, bg_lab, tol).ravel()], axis=0))
-    return PageFind(box=box, bg_bgr=bg_bgr, bg_lab=bg_lab, edge_angle=angle, edge_sides=sides, tol=tol)  # type: ignore[arg-type]
+    return PageFind(box=box, bg_bgr=bg_bgr, bg_lab=bg_lab, edge_angle=angle, edge_sides=sides, tol=tol, side_angles=side_angles)  # type: ignore[arg-type]
 
 
 def inscribed_box(mask: np.ndarray, coverage: float = 0.97) -> Box:

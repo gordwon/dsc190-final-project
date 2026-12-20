@@ -24,7 +24,7 @@ from tqdm import tqdm
 
 from .dewarp import Warp, apply_warp, find_sheet, find_warp
 from .color import VolumeProfile, classify_page, compute_page_stats, compute_profile, normalize
-from .geometry import Box, PageFind, content_box, content_skew, downscale, estimate_skew, find_gutter_x, find_page, inscribed_box, is_spread, page_mask, rotate_90, rotate_keep_size, split_spread, trim_borders
+from .geometry import Box, PageFind, content_box, content_skew, downscale, estimate_skew, skew_evidence, find_gutter_x, find_page, inscribed_box, is_spread, page_mask, rotate_90, rotate_keep_size, split_spread, trim_borders
 from .io_handler import InputError, open_input, write_cbz, write_folder, write_pdf
 from .jacket import find_white_paper, front_cover, paper_crop
 from .spreads import detect_spreads, edge_ink, join_pages, parse_pairs
@@ -105,10 +105,17 @@ class Config:
     two_up_first: str = "left"  # which of the two comes first: left | right
     two_up_order: str = "interleave"  # interleave (p, p+2 then p+1, p+3) | sequential (p, p+1)
     dewarp: bool = False  # flatten curled pages and undo perspective from the page outline
+    # Halves of joined spreads, page -> the side of it that meets the other
+    # half ("left"/"right"); set internally once the joins are planned.
+    seam_sides: dict[int, str] = field(default_factory=dict)
 
 
 # Skew below this many degrees is not worth a resample.
 ROT_EPS = 0.03
+SPREAD_SEAM_INSET = 0.006  # share of a spread half's width cut off its seam side
+SPREAD_SEAM_MAX = 0.03  # most of a spread half's width the seam side may move in
+EDGE_TOP_MAX_DIFF = 0.5  # deg a spread half's top edge may differ from its print estimate
+SKEW_WIDE_RANGE = 3.0  # deg around the paper edge searched when the narrow window finds no peak
 
 
 @dataclass
@@ -388,7 +395,22 @@ def _page_skew(img: np.ndarray, fb: Box, page: PageFind, max_angle: float) -> tu
     region = img[fb.y0 + iy:fb.y1 - iy, fb.x0 + ix:fb.x1 - ix]
     content = None
     if region.size and min(region.shape[:2]) > 50:
-        content = content_skew(_gray(downscale(region, 1400)[0]), center=edge, half_range=1.2)
+        g = _gray(downscale(region, 1400)[0])
+        content = content_skew(g, center=edge, half_range=1.2)
+        # Loose sheets cut out of a book can have their print a degree or
+        # more off the cut edge. The narrow window then finds no peak, or
+        # settles on a weak one near the paper angle. The wider window is
+        # searched only then, and trusted only with backing: its peak lies
+        # outside the narrow window (which found nothing there) or the
+        # whole-page projection search agrees with it.
+        ev = skew_evidence(g, max_angle)
+        if content is None or (ev is not None and abs(ev - content) > 0.3):
+            wide = content_skew(g, center=edge, half_range=SKEW_WIDE_RANGE)
+            if wide is not None:
+                backed = ev is not None and abs(ev - wide) <= 0.2
+                outside = abs(wide - edge) > 1.1
+                if backed or (content is None and outside):
+                    content = wide
     if content is not None and abs(content) <= max_angle:
         return round(content, 2), "content"
     if page.edge_angle is not None:
@@ -405,6 +427,16 @@ def _analyze_found_page(
     pb = page.box
     fb = Box(*(int(round(v / dscale)) for v in (pb.x0, pb.y0, pb.x1, pb.y1))).clamp(w, h)
     skew, source = _page_skew(img, fb, page, max_angle) if cfg.deskew else (0.0, "")
+    if cfg.deskew and i in cfg.seam_sides and "top" in page.side_angles:
+        # One half of a spread: both halves were trimmed together at the top,
+        # so their top edges are one straight line across the spread. Turning
+        # each by its own top edge keeps art that runs across the seam in
+        # line, where independent estimates can differ by a fraction of a
+        # degree and break it. Only when the print agrees with that edge,
+        # since on loose sheets the print can sit a degree off the cut.
+        top = round(float(page.side_angles["top"]), 2)
+        if abs(top - skew) <= EDGE_TOP_MAX_DIFF:
+            skew, source = top, "edge-top"
     # Rotate the detection image with lid-colored fill, so rotation wedges and
     # the tilted paper edges both read as background, then take the largest
     # box that lies inside the page.
@@ -415,6 +447,26 @@ def _analyze_found_page(
     pct = 0.003 if cfg.edge_trim is None else max(0.0, cfg.edge_trim) / 100.0
     inset = int(round(pct * min(ib.width, ib.height)))
     ib = Box(ib.x0 + inset, ib.y0 + inset, ib.x1 - inset, ib.y1 - inset)
+    if i in cfg.seam_sides:
+        # A spread half's seam side is the edge it was cut or torn out of the
+        # binding along: a ragged band of fibres with lid showing between
+        # them, which reads as a white line down the middle of the spread.
+        # The cut edge need not be square to the top edge the half was turned
+        # by either, so the seam side is moved in until its whole height lies
+        # on paper. A tear deeper than the limit never gets there; then only
+        # the fixed inset is kept rather than cutting art all the way down.
+        seam_left = cfg.seam_sides[i] == "left"
+        cut = int(round(SPREAD_SEAM_INSET * ib.width))
+        limit = int(round(SPREAD_SEAM_MAX * ib.width))
+        step = 1 if seam_left else -1
+        start = ib.x0 + cut if seam_left else ib.x1 - 1 - cut
+        x, moved = start, cut
+        while moved < limit and float(mask[ib.y0:ib.y1, x].mean()) < 0.999:
+            x += step
+            moved += 1
+        if moved >= limit:
+            x = start
+        ib = Box(x, ib.y0, ib.x1, ib.y1) if seam_left else Box(ib.x0, ib.y0, x + 1, ib.y1)
     box_full = Box(
         int(np.ceil(ib.x0 / dscale)), int(np.ceil(ib.y0 / dscale)),
         int(np.floor(ib.x1 / dscale)), int(np.floor(ib.y1 / dscale)),
@@ -616,29 +668,7 @@ def _plan_joins(analyses: list[PageAnalysis], cfg: Config) -> list[tuple[int, in
     return sorted(joins)
 
 
-def analyze(
-    pages: list[Path], cfg: Config, jackets: list[Path] | None = None,
-    regions: list[Any] | None = None,
-) -> Plan:
-    """Pass 1: analyze jackets and pages and build a volume plan.
-
-    Jackets come first in the plan and in the output, in the order given.
-    `regions` (two-up) gives each page its part of its scan; a scan with two
-    pages appears twice in `pages`.
-    """
-    cfg_d = dataclasses.asdict(cfg)
-    regions = regions or [None] * len(pages)
-    args: list[tuple[Any, ...]] = [(i + 1, str(p), cfg_d, "jacket") for i, p in enumerate(jackets or [])]
-    args += [(i + 1, str(p), cfg_d, "page", r) for i, (p, r) in enumerate(zip(pages, regions))]
-    # Two pages cut from one scan are analyzed together, from one decode.
-    groups = _by_scan(args, lambda a: (a[3], a[1]) if len(a) > 4 and a[4] is not None else id(a))
-    tasks = [[args[n] for n in g] for g in groups]
-    grouped = _run_tasks(_analyze_group, tasks, cfg.workers, "analyze")
-    rows: list[dict[str, Any]] = [{}] * len(args)
-    for g, res in zip(groups, grouped):
-        for n, r in zip(g, res):
-            rows[n] = r
-
+def _rows_to_analyses(rows: list[dict[str, Any]]) -> tuple[list[PageAnalysis], list[Any]]:
     analyses: list[PageAnalysis] = []
     stats_list = []
     for r in rows:
@@ -662,6 +692,53 @@ def analyze(
         s = r["stats"]
         from .color import PageStats
         stats_list.append(PageStats(**s))
+
+    return analyses, stats_list
+
+
+def analyze(
+    pages: list[Path], cfg: Config, jackets: list[Path] | None = None,
+    regions: list[Any] | None = None,
+) -> Plan:
+    """Pass 1: analyze jackets and pages and build a volume plan.
+
+    Jackets come first in the plan and in the output, in the order given.
+    `regions` (two-up) gives each page its part of its scan; a scan with two
+    pages appears twice in `pages`.
+    """
+    cfg_d = dataclasses.asdict(cfg)
+    regions = regions or [None] * len(pages)
+    args: list[tuple[Any, ...]] = [(i + 1, str(p), cfg_d, "jacket") for i, p in enumerate(jackets or [])]
+    args += [(i + 1, str(p), cfg_d, "page", r) for i, (p, r) in enumerate(zip(pages, regions))]
+    # Two pages cut from one scan are analyzed together, from one decode.
+    groups = _by_scan(args, lambda a: (a[3], a[1]) if len(a) > 4 and a[4] is not None else id(a))
+    tasks = [[args[n] for n in g] for g in groups]
+    grouped = _run_tasks(_analyze_group, tasks, cfg.workers, "analyze")
+    rows: list[dict[str, Any]] = [{}] * len(args)
+    for g, res in zip(groups, grouped):
+        for n, r in zip(g, res):
+            rows[n] = r
+
+    analyses, stats_list = _rows_to_analyses(rows)
+    # The halves of a spread are straightened again by their shared top
+    # paper edge (see _analyze_found_page) so the art meets across the seam.
+    joins = _plan_joins(analyses, cfg)
+    halves = {i for pair in joins for i in pair}
+    redo = [n for n, a in enumerate(analyses) if a.kind == "page" and a.index in halves and a.page_found]
+    if redo and cfg.deskew:
+        # In each pair the first (earlier) page sits on the right in a
+        # right-to-left book, so it meets the other half with its left side.
+        first_side = "left" if cfg.reading_order == "rtl" else "right"
+        other = {"left": "right", "right": "left"}[first_side]
+        sides = {a: first_side for a, _ in joins} | {b: other for _, b in joins}
+        cfg_j = dict(cfg_d, seam_sides=sides)
+        jargs = [tuple(args[n][:2]) + (cfg_j,) + tuple(args[n][3:]) for n in redo]
+        jgroups = _by_scan(jargs, lambda a: (a[3], a[1]) if len(a) > 4 and a[4] is not None else id(a))
+        jres = _run_tasks(_analyze_group, [[jargs[k] for k in g] for g in jgroups], cfg.workers, "spreads")
+        for g, res in zip(jgroups, jres):
+            for k, r in zip(g, res):
+                rows[redo[k]] = r
+        analyses, stats_list = _rows_to_analyses(rows)
 
     profile = compute_profile(stats_list)
     # Consensus crop grouped by approximate size and mode, excluding marked pages.
@@ -709,7 +786,7 @@ def analyze(
         for i, a in enumerate(analyses):
             if a.page_found:
                 consensus[i] = a.content
-    return Plan(pages=analyses, profile=profile, consensus=consensus, joins=_plan_joins(analyses, cfg))
+    return Plan(pages=analyses, profile=profile, consensus=consensus, joins=joins)
 
 
 def _consensus_with_outlier_guard(boxes: list[Box], sizes: list[tuple[int, int]]) -> list[Box]:
