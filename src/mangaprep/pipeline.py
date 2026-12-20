@@ -105,6 +105,9 @@ class Config:
     two_up_first: str = "left"  # which of the two comes first: left | right
     two_up_order: str = "interleave"  # interleave (p, p+2 then p+1, p+3) | sequential (p, p+1)
     dewarp: bool = False  # flatten curled pages and undo perspective from the page outline
+    # Pages straightened by their top paper edge (set internally for the two
+    # halves of a joined spread, so both follow the book's shared trim edge).
+    edge_skew_pages: list[int] = field(default_factory=list)
 
 
 # Skew below this many degrees is not worth a resample.
@@ -392,17 +395,19 @@ def _page_skew(img: np.ndarray, fb: Box, page: PageFind, max_angle: float) -> tu
         g = _gray(downscale(region, 1400)[0])
         content = content_skew(g, center=edge, half_range=1.2)
         # Loose sheets cut out of a book can have their print a degree or
-        # more off the cut edge. The narrow window then either finds no peak
-        # or settles on a weak one near the paper angle. Look again in a
-        # wider window; prefer it when it disagrees with the narrow answer
-        # and the whole-page projection search backs it up.
-        wide = content_skew(g, center=edge, half_range=SKEW_WIDE_RANGE)
-        if content is None:
-            content = wide
-        elif wide is not None and abs(wide - content) > 0.3:
-            ev = skew_evidence(g, max_angle)
-            if ev is not None and abs(ev - wide) <= 0.2:
-                content = wide
+        # more off the cut edge. The narrow window then finds no peak, or
+        # settles on a weak one near the paper angle. The wider window is
+        # searched only then, and trusted only with backing: its peak lies
+        # outside the narrow window (which found nothing there) or the
+        # whole-page projection search agrees with it.
+        ev = skew_evidence(g, max_angle)
+        if content is None or (ev is not None and abs(ev - content) > 0.3):
+            wide = content_skew(g, center=edge, half_range=SKEW_WIDE_RANGE)
+            if wide is not None:
+                backed = ev is not None and abs(ev - wide) <= 0.2
+                outside = abs(wide - edge) > 1.1
+                if backed or (content is None and outside):
+                    content = wide
     if content is not None and abs(content) <= max_angle:
         return round(content, 2), "content"
     if page.edge_angle is not None:
@@ -418,7 +423,15 @@ def _analyze_found_page(
     h, w = img.shape[:2]
     pb = page.box
     fb = Box(*(int(round(v / dscale)) for v in (pb.x0, pb.y0, pb.x1, pb.y1))).clamp(w, h)
-    skew, source = _page_skew(img, fb, page, max_angle) if cfg.deskew else (0.0, "")
+    if cfg.deskew and i in cfg.edge_skew_pages and "top" in page.side_angles:
+        # One half of a spread: both halves were trimmed together at the top,
+        # so their top edges are one straight line across the spread. Turning
+        # each by its own top edge keeps art that runs across the seam in line,
+        # where independent content estimates can differ by a fraction of a
+        # degree and break it.
+        skew, source = round(float(page.side_angles["top"]), 2), "edge-top"
+    else:
+        skew, source = _page_skew(img, fb, page, max_angle) if cfg.deskew else (0.0, "")
     # Rotate the detection image with lid-colored fill, so rotation wedges and
     # the tilted paper edges both read as background, then take the largest
     # box that lies inside the page.
@@ -630,29 +643,7 @@ def _plan_joins(analyses: list[PageAnalysis], cfg: Config) -> list[tuple[int, in
     return sorted(joins)
 
 
-def analyze(
-    pages: list[Path], cfg: Config, jackets: list[Path] | None = None,
-    regions: list[Any] | None = None,
-) -> Plan:
-    """Pass 1: analyze jackets and pages and build a volume plan.
-
-    Jackets come first in the plan and in the output, in the order given.
-    `regions` (two-up) gives each page its part of its scan; a scan with two
-    pages appears twice in `pages`.
-    """
-    cfg_d = dataclasses.asdict(cfg)
-    regions = regions or [None] * len(pages)
-    args: list[tuple[Any, ...]] = [(i + 1, str(p), cfg_d, "jacket") for i, p in enumerate(jackets or [])]
-    args += [(i + 1, str(p), cfg_d, "page", r) for i, (p, r) in enumerate(zip(pages, regions))]
-    # Two pages cut from one scan are analyzed together, from one decode.
-    groups = _by_scan(args, lambda a: (a[3], a[1]) if len(a) > 4 and a[4] is not None else id(a))
-    tasks = [[args[n] for n in g] for g in groups]
-    grouped = _run_tasks(_analyze_group, tasks, cfg.workers, "analyze")
-    rows: list[dict[str, Any]] = [{}] * len(args)
-    for g, res in zip(groups, grouped):
-        for n, r in zip(g, res):
-            rows[n] = r
-
+def _rows_to_analyses(rows: list[dict[str, Any]]) -> tuple[list[PageAnalysis], list[Any]]:
     analyses: list[PageAnalysis] = []
     stats_list = []
     for r in rows:
@@ -676,6 +667,48 @@ def analyze(
         s = r["stats"]
         from .color import PageStats
         stats_list.append(PageStats(**s))
+
+    return analyses, stats_list
+
+
+def analyze(
+    pages: list[Path], cfg: Config, jackets: list[Path] | None = None,
+    regions: list[Any] | None = None,
+) -> Plan:
+    """Pass 1: analyze jackets and pages and build a volume plan.
+
+    Jackets come first in the plan and in the output, in the order given.
+    `regions` (two-up) gives each page its part of its scan; a scan with two
+    pages appears twice in `pages`.
+    """
+    cfg_d = dataclasses.asdict(cfg)
+    regions = regions or [None] * len(pages)
+    args: list[tuple[Any, ...]] = [(i + 1, str(p), cfg_d, "jacket") for i, p in enumerate(jackets or [])]
+    args += [(i + 1, str(p), cfg_d, "page", r) for i, (p, r) in enumerate(zip(pages, regions))]
+    # Two pages cut from one scan are analyzed together, from one decode.
+    groups = _by_scan(args, lambda a: (a[3], a[1]) if len(a) > 4 and a[4] is not None else id(a))
+    tasks = [[args[n] for n in g] for g in groups]
+    grouped = _run_tasks(_analyze_group, tasks, cfg.workers, "analyze")
+    rows: list[dict[str, Any]] = [{}] * len(args)
+    for g, res in zip(groups, grouped):
+        for n, r in zip(g, res):
+            rows[n] = r
+
+    analyses, stats_list = _rows_to_analyses(rows)
+    # The halves of a spread are straightened again by their shared top
+    # paper edge (see _analyze_found_page) so the art meets across the seam.
+    joins = _plan_joins(analyses, cfg)
+    halves = {i for pair in joins for i in pair}
+    redo = [n for n, a in enumerate(analyses) if a.kind == "page" and a.index in halves and a.page_found]
+    if redo and cfg.deskew:
+        cfg_j = dict(cfg_d, edge_skew_pages=sorted(halves))
+        jargs = [tuple(args[n][:2]) + (cfg_j,) + tuple(args[n][3:]) for n in redo]
+        jgroups = _by_scan(jargs, lambda a: (a[3], a[1]) if len(a) > 4 and a[4] is not None else id(a))
+        jres = _run_tasks(_analyze_group, [[jargs[k] for k in g] for g in jgroups], cfg.workers, "spreads")
+        for g, res in zip(jgroups, jres):
+            for k, r in zip(g, res):
+                rows[redo[k]] = r
+        analyses, stats_list = _rows_to_analyses(rows)
 
     profile = compute_profile(stats_list)
     # Consensus crop grouped by approximate size and mode, excluding marked pages.

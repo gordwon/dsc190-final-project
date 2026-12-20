@@ -102,6 +102,11 @@ def join_pages(first: np.ndarray, second: np.ndarray, reading_order: str = "rtl"
         w = max(1, int(round(second.shape[1] * h / second.shape[0])))
         second = cv2.resize(second, (w, h), interpolation=cv2.INTER_AREA if second.shape[0] > h else cv2.INTER_CUBIC)
     left, right = (second, first) if reading_order == "rtl" else (first, second)
+    # Pages cut out of a book keep a sliver of bare paper along the cut, which
+    # would show as a white line down the middle of the spread.
+    left = left[:, :left.shape[1] - inner_margin(left, "right")]
+    right = right[:, inner_margin(right, "left"):]
+    left, right = match_seam_tone(left, right)
     dy = seam_offset(left, right)
     if dy:
         # Keep only the rows both halves cover once the right half is moved
@@ -151,16 +156,114 @@ def seam_offset(left: np.ndarray, right: np.ndarray) -> int:
     m = int(round(SEAM_MAX_SHIFT * h))
     scores = []
     for d in range(-m, m + 1):
-        # right row r matches left row r + d ... right moved down by d means left[y] ~ right[y - d]
+        # left row y + d matches right row y when d > 0 (right art sits higher)
         if d >= 0:
-            s = float(np.dot(a[d:], b[:h - d])) / max(1, h - d) * h
+            x, y = a[d:], b[:h - d]
         else:
-            s = float(np.dot(a[:h + d], b[-d:])) / max(1, h + d) * h
-        scores.append(s)
+            x, y = a[:h + d], b[-d:]
+        # Correlation over the overlap only: scaling up short overlaps would
+        # favour the largest shifts and lock onto a far repeat of hatching.
+        nx, ny = float(np.linalg.norm(x)), float(np.linalg.norm(y))
+        scores.append(float(np.dot(x, y)) / (nx * ny) if nx > 0 and ny > 0 else 0.0)
     sc = np.array(scores)
-    i = int(np.argmax(sc))
-    best, zero = float(sc[i]), float(sc[m])
+    best = float(sc.max())
+    zero = float(sc[m])
     # Require a real correlation and a clear gain over leaving it as is.
     if best < 0.3 or best - zero < 0.05:
         return 0
-    return i - m
+    # Repeating art gives several near-equal peaks: take the one nearest 0.
+    peaks = [i for i in range(len(sc))
+             if sc[i] >= best - 0.02 and (i == 0 or sc[i] >= sc[i - 1]) and (i == len(sc) - 1 or sc[i] >= sc[i + 1])]
+    return min(peaks, key=lambda i: abs(i - m)) - m
+
+
+# Widest bare-paper sliver inner_margin removes, as a share of the page width.
+MARGIN_MAX = 0.02
+
+
+def inner_margin(page: np.ndarray, side: str) -> int:
+    """Columns of bare paper or blank wedge along the seam side of a spread half.
+
+    Checked in three bands down the page, since the sliver is often a narrow
+    wedge (the page was turned a little after the crop was fitted), and the
+    widest is removed. In a band a column counts as blank while it is either
+    much lighter than the art just inside it, or blank white where the page's
+    own paper is darker than that (a fill wedge, not paper).
+    """
+    g = page if page.ndim == 2 else cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
+    h, w = g.shape[:2]
+    n = max(4, int(round(MARGIN_MAX * w)))
+    strip = g[:, :3 * n] if side == "left" else g[:, w - 3 * n:][:, ::-1]
+    k_max = 0
+    for b in range(3):
+        band = strip[b * h // 3:(b + 1) * h // 3].astype(np.float32)
+        mean = band.mean(axis=0)
+        white = (band >= 248).mean(axis=0)
+        inside = float(np.median(mean[n:3 * n]))
+        paper = float(np.percentile(band[:, n:3 * n], 90))
+        k = 0
+        while k < n:
+            lighter = inside <= 200 and mean[k] > max(inside + 25.0, 180.0)
+            blank = paper < 245 and white[k] > 0.5
+            if not (lighter or blank):
+                break
+            k += 1
+        k_max = max(k_max, k)
+    return k_max
+
+
+def match_seam_tone(left: np.ndarray, right: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Even out a brightness step between the halves along the seam.
+
+    The halves are levelled one page at a time, so the same printed grey can
+    come out a little lighter on one side. The step is measured row by row
+    from narrow strips at the seam (smoothed down the page, ignoring rows
+    where the two sides plainly show different things) and removed by a
+    correction that is full at the seam, half from each side, and fades out a
+    few hundred pixels into each page. Paper white and solid black are left
+    alone, so only greys move.
+    """
+    gl = left if left.ndim == 2 else cv2.cvtColor(left, cv2.COLOR_BGR2GRAY)
+    gr = right if right.ndim == 2 else cv2.cvtColor(right, cv2.COLOR_BGR2GRAY)
+    h = min(gl.shape[0], gr.shape[0])
+    bw = max(8, int(round(0.012 * min(gl.shape[1], gr.shape[1]))))
+    # A strip just inside each edge: the outermost columns carry the haze
+    # and fibres of the cut and would understate the step.
+    ml = np.median(gl[:h, -3 * bw:-bw], axis=1).astype(np.float32)
+    mr = np.median(gr[:h, bw:3 * bw], axis=1).astype(np.float32)
+    diff = mr - ml
+    valid = (np.abs(diff) <= TONE_STEP_MAX) & ((ml < 235) | (mr < 235))
+    if valid.mean() < 0.2:
+        return left, right
+    d = np.where(valid, diff, 0.0).astype(np.float32)
+    wgt = valid.astype(np.float32)
+    sig = max(5.0, h / 40.0)
+    d = cv2.GaussianBlur(d.reshape(-1, 1), (1, 0), sig).ravel()
+    wgt = cv2.GaussianBlur(wgt.reshape(-1, 1), (1, 0), sig).ravel()
+    step = np.where(wgt > 0.05, d / np.maximum(wgt, 1e-6), 0.0)
+    if float(np.abs(step).max()) < TONE_STEP_MIN:
+        return left, right
+    reach = max(16, int(round(0.1 * min(gl.shape[1], gr.shape[1]))))
+
+    def fix(img: np.ndarray, sign: float, at_right: bool) -> np.ndarray:
+        out = img.astype(np.float32)
+        w = img.shape[1]
+        ramp = np.clip(1.0 - np.arange(reach, dtype=np.float32) / reach, 0, 1)
+        if at_right:
+            ramp = ramp[::-1]
+            cols = slice(w - reach, w)
+        else:
+            cols = slice(0, reach)
+        part = out[:h, cols]
+        g = part if part.ndim == 2 else part.mean(axis=2)
+        tone = np.clip(np.minimum(g - 10.0, 245.0 - g) / 40.0, 0, 1)  # greys only
+        delta = sign * 0.5 * step[:, None] * ramp[None, :] * tone
+        part += delta if part.ndim == 2 else delta[..., None]
+        out[:h, cols] = part
+        return np.clip(out, 0, 255).astype(img.dtype)
+
+    return fix(left, +1.0, True), fix(right, -1.0, False)
+
+
+TONE_STEP_MIN = 6.0  # grey levels of step at the seam before tones are evened out
+TONE_STEP_MAX = 40.0  # a larger step means the two sides simply show different art
