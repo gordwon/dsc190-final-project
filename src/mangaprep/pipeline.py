@@ -24,7 +24,7 @@ from tqdm import tqdm
 
 from .dewarp import Warp, apply_warp, find_sheet, find_warp
 from .color import VolumeProfile, classify_page, compute_page_stats, compute_profile, normalize
-from .geometry import Box, PageFind, content_box, content_skew, downscale, estimate_skew, find_gutter_x, find_page, inscribed_box, is_spread, page_mask, rotate_90, rotate_keep_size, split_spread, trim_borders
+from .geometry import Box, PageFind, content_box, content_skew, downscale, estimate_skew, skew_evidence, find_gutter_x, find_page, inscribed_box, is_spread, page_mask, rotate_90, rotate_keep_size, split_spread, trim_borders
 from .io_handler import InputError, open_input, write_cbz, write_folder, write_pdf
 from .jacket import find_white_paper, front_cover, paper_crop
 from .spreads import detect_spreads, edge_ink, join_pages, parse_pairs
@@ -109,6 +109,7 @@ class Config:
 
 # Skew below this many degrees is not worth a resample.
 ROT_EPS = 0.03
+SKEW_WIDE_RANGE = 3.0  # deg around the paper edge searched when the narrow window finds no peak
 
 
 @dataclass
@@ -388,7 +389,20 @@ def _page_skew(img: np.ndarray, fb: Box, page: PageFind, max_angle: float) -> tu
     region = img[fb.y0 + iy:fb.y1 - iy, fb.x0 + ix:fb.x1 - ix]
     content = None
     if region.size and min(region.shape[:2]) > 50:
-        content = content_skew(_gray(downscale(region, 1400)[0]), center=edge, half_range=1.2)
+        g = _gray(downscale(region, 1400)[0])
+        content = content_skew(g, center=edge, half_range=1.2)
+        # Loose sheets cut out of a book can have their print a degree or
+        # more off the cut edge. The narrow window then either finds no peak
+        # or settles on a weak one near the paper angle. Look again in a
+        # wider window; prefer it when it disagrees with the narrow answer
+        # and the whole-page projection search backs it up.
+        wide = content_skew(g, center=edge, half_range=SKEW_WIDE_RANGE)
+        if content is None:
+            content = wide
+        elif wide is not None and abs(wide - content) > 0.3:
+            ev = skew_evidence(g, max_angle)
+            if ev is not None and abs(ev - wide) <= 0.2:
+                content = wide
     if content is not None and abs(content) <= max_angle:
         return round(content, 2), "content"
     if page.edge_angle is not None:
