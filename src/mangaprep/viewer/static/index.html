@@ -22,12 +22,6 @@ main { padding: 4px 16px 16px; }
 .thumbs span { display: block; text-decoration: underline; }
 
 #reader { position: fixed; inset: 0; background: #fff; display: flex; flex-direction: column; }
-/* the bar along the top of every screen: graph paper, as in fastscan (an 8px grid, every fifth line a little darker) */
-#bar, .top { border-bottom: 1px solid #000;
-  background-color: #fff;
-  background-image: linear-gradient(#dedede 1px, transparent 1px), linear-gradient(90deg, #dedede 1px, transparent 1px),
-                    linear-gradient(#ebebeb 1px, transparent 1px), linear-gradient(90deg, #ebebeb 1px, transparent 1px);
-  background-size: 40px 40px, 40px 40px, 8px 8px, 8px 8px; }
 .top { margin: -4px -16px 0; padding: 2px 16px; }  /* full width, above the page's own padding */
 #bar { padding: 2px 12px; display: flex; flex-wrap: wrap; gap: 0 18px; white-space: nowrap; }
 #bar .opt a { margin-left: 6px; }
@@ -58,7 +52,7 @@ main { padding: 4px 16px 16px; }
 .no-lines img { outline: none !important; }  /* outlines: off */
 /* strip preload progress: a count in the bar and a line filling along its bottom edge */
 #bar { position: relative; }
-#loadbar { position: absolute; left: 0; bottom: -1px; height: 3px; background: #000; width: 0; transition: width .2s; }
+#loadbar { position: absolute; left: 0; bottom: 0; height: 3px; background: #000; width: 0; transition: width .2s; }
 </style>
 </head>
 <body>
