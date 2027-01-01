@@ -211,10 +211,11 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
 
 | Key | Action |
 |---|---|
-| `←` `→`, or click a page edge | Turn the page (follows the reading direction) |
+| `←` `→`, or *prev* / *next* in the bar | Turn the page (follows the reading direction); clicking a page does nothing |
 | `Space` / `Shift+Space` | Scroll down / up; the *scroll* slider sets how far (10–100% of the screen) |
 | `Home` `End` | First / last page |
 | `M` `D` `W` | Cycle layout / direction / fit |
+| `+` `-` `0` | Zoom in / out / back to 100%; the *zoom* slider goes from 25% to 400% of the fit |
 | `Q` | Quality: screen / full (the original scans, for zooming in) |
 | `O` | Outlines around pages on / off |
 | `Esc` | Back to the volume page |
@@ -226,8 +227,8 @@ look.
 
 Pages are sent at the size they are shown on your screen, as high-quality
 JPEGs, and the next few are prepared and decoded ahead, so turning a page is
-instant. That looks the same as the original at normal size, but zooming in
-(`Ctrl`+`+` or pinching) shows less detail, so switch *quality* to *full*
+instant. The *zoom* slider fetches sharper copies as you zoom in, but the
+browser's own zoom (pinching) can show less detail, so switch *quality* to *full*
 (`Q`) to see the untouched scans at full resolution in any fit, with
 text-only PDF pages rendered at 300 dpi. Full pages are larger, so they load
 a little slower. Fit *original* always shows the untouched file. Prepared pages are
