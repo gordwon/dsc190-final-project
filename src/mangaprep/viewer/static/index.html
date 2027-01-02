@@ -13,6 +13,7 @@ a.off { color: #999; text-decoration: none; cursor: default; }
 h1, h2 { font-size: 14px; font-weight: bold; margin: 12px 0 4px; }
 ul { margin: 0; padding: 0; list-style: none; }
 .count { display: inline-block; text-align: right; margin-right: 10px; font-variant-numeric: tabular-nums; }  /* pages read, where a bullet would be; width set in showLibrary */
+.count, #pagenum { user-select: none; }  /* double-clicked to mark all read */
 .opt a { margin-left: 6px; }
 .top .opt { margin-left: 18px; }
 main { padding: 4px 16px 16px; }
@@ -68,7 +69,7 @@ main { padding: 4px 16px 16px; }
   <div id="bar">
     <a id="rback">back</a>
     <span id="rtitle"></span>
-    <span><a id="bprev">prev</a> <span id="pagenum"></span> <a id="bnext">next</a></span>
+    <span><a id="bprev">prev</a> <span id="pagenum" title="double-click to mark all pages read (again to undo)"></span> <a id="bnext">next</a></span>
     <span class="opt" data-key="progress" title="automatic: every page you open counts as read. bookmark: you mark the page you are on (b), and the pages up to it count">progress:<a data-v="auto">automatic</a><a data-v="bookmark">bookmark</a></span>
     <span><span id="readnum"></span><a id="bmark"></a></span>
     <span class="opt" data-key="mode">layout:<a data-v="single">single</a><a data-v="double">double</a><a data-v="strip">strip</a></span>
@@ -105,7 +106,7 @@ async function getJSON(url) { const r = await fetch(url); return r.ok ? r.json()
 const progressKey = vid => "mp:read:" + vid;
 function loadProgress(vid) {
   let p; try { p = JSON.parse(localStorage.getItem(progressKey(vid))); } catch {}
-  return { pages: Array.isArray(p?.pages) ? p.pages : [], last: p?.last ?? null, mark: p?.mark ?? null };
+  return { pages: Array.isArray(p?.pages) ? p.pages : [], last: p?.last ?? null, mark: p?.mark ?? null, before: p?.before ?? {} };
 }
 function saveProgress(vid, p) { try { localStorage.setItem(progressKey(vid), JSON.stringify(p)); } catch {} }
 /* how many of a volume's pages are read, and the page to carry on from (a volume may have been
@@ -125,6 +126,16 @@ function markRead(pages) {  // automatic only
   for (const i of pages) seen.add(i);
   if (seen.size !== had || p.last !== pages[0]) saveProgress(R.vol.id, { ...p, pages: [...seen], last: pages[0] });
 }
+/* mark every page read in the current mode, or, if that was the last thing done to this volume's
+   count, put back what was there before (so a double-click by mistake costs nothing) */
+function toggleAllRead(vid, total) {
+  const p = loadProgress(vid), mode = settings.progress, { [mode]: old, ...before } = p.before;
+  if (progressOf(vid, total).read < total) {
+    before[mode] = mode === "bookmark" ? { mark: p.mark } : { pages: p.pages, last: p.last };
+    const all = mode === "bookmark" ? { mark: total - 1 } : { pages: Array.from({ length: total }, (_, i) => i), last: total - 1 };
+    saveProgress(vid, { ...p, ...all, before });
+  } else if (old) saveProgress(vid, { ...p, ...old, before });
+}
 const progressOpt = () => `<span class="opt" data-key="progress">progress:${[["auto", "automatic"], ["bookmark", "bookmark"]].map(([v, t]) =>
   `<a data-v="${v}" class="${settings.progress === v ? "on" : ""}">${t}</a>`).join("")}</span>`;
 
@@ -139,20 +150,36 @@ function route() {
 addEventListener("hashchange", route);
 
 /* library: every series with its volumes */
+const countLink = (vid, total, digits) => {
+  const p = progressOf(vid, total);
+  return `<a class="count${p.read ? "" : " muted"}" data-vid="${vid}" data-pages="${total}" data-digits="${digits}" style="min-width:${2 * digits + 2}ch"
+    href="#/read/${vid}/${p.at + 1}" title="pages read: click to open at page ${p.at + 1}, double-click to mark all read (again to undo)">${p.read} / ${total}</a>`;
+};
+/* a click on a count waits a moment before it opens the volume, in case it is a double-click */
+let countTimer = 0;
+app.addEventListener("click", e => {
+  const a = e.target.closest(".count");
+  if (!a || !e.detail || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;  // the keyboard and new tabs: as any link
+  e.preventDefault();
+  clearTimeout(countTimer);
+  if (e.detail === 1) countTimer = setTimeout(() => { if (a.isConnected) location.hash = a.hash; }, 350);
+});
+app.addEventListener("dblclick", e => {
+  const a = e.target.closest(".count"); if (!a) return;
+  clearTimeout(countTimer);
+  const { vid, pages, digits } = a.dataset;
+  toggleAllRead(vid, +pages);
+  a.outerHTML = countLink(vid, +pages, +digits);
+});
 async function showLibrary() {
   const lib = await getJSON("/api/library");
   document.title = "mangaprep viewer";
   const digits = Math.max(1, ...lib.series.flatMap(s => s.volumes.map(v => String(v.pages).length)));
-  const count = v => {
-    const p = progressOf(v.id, v.pages);
-    return `<a class="count${p.read ? "" : " muted"}" style="min-width:${2 * digits + 2}ch" href="#/read/${v.id}/${p.at + 1}"
-      title="pages read: open at page ${p.at + 1}">${p.read} / ${v.pages}</a>`;
-  };
   app.innerHTML = `
     <div class="top">mangaprep viewer ${progressOpt()}</div>
     ${lib.series.length ? lib.series.map(s => `
       <h2>${esc(s.title)}</h2>
-      <ul>${s.volumes.map(v => `<li>${count(v)}<a href="#/vol/${v.id}">${esc(v.name)}</a>
+      <ul>${s.volumes.map(v => `<li>${countLink(v.id, v.pages, digits)}<a href="#/vol/${v.id}">${esc(v.name)}</a>
         <span class="muted">${v.kind === "dir" ? "folder" : esc(v.kind)}</span></li>`).join("")}</ul>`).join("")
     : `<p>no volumes found in ${esc(lib.roots.join(", "))}.</p>`}
     ${lib.warnings.map(w => `<p class="muted">warning: ${esc(w)}</p>`).join("")}`;
@@ -179,7 +206,8 @@ async function showVolume(vid, undo = null) {  // undo: the progress just cleare
       `<a href="#/read/${v.id}/${i + 1}"><img loading="lazy" src="${thumb(v.id, i)}" alt=""><span>${i + 1}${note(i)}</span></a>`).join("")}</div>`;
   if (p.read) $("#clear").onclick = () => {
     const old = loadProgress(vid);
-    saveProgress(vid, settings.progress === "bookmark" ? { ...old, mark: null } : { ...old, pages: [], last: null });
+    const { [settings.progress]: _, ...before } = old.before;
+    saveProgress(vid, { ...old, before, ...(settings.progress === "bookmark" ? { mark: null } : { pages: [], last: null }) });
     showVolume(vid, old);
   };
   else if (undo) $("#undo").onclick = () => { saveProgress(vid, undo); showVolume(vid); };
@@ -375,6 +403,7 @@ function toggleBookmark() {
   if (settings.progress !== "bookmark") return;
   const v = R.views[R.view], p = loadProgress(R.vol.id);
   const here = v.includes(progressOf(R.vol.id, R.vol.pages).mark);
+  delete p.before.bookmark;
   saveProgress(R.vol.id, { ...p, mark: here ? null : v[v.length - 1] });  // both pages of a spread
   showProgress();
 }
@@ -497,6 +526,7 @@ function setSetting(k, v) {
 $("#bprev").onclick = prev;
 $("#bnext").onclick = next;
 $("#bmark").onclick = toggleBookmark;
+$("#pagenum").ondblclick = () => { toggleAllRead(R.vol.id, R.vol.pages); showProgress(); };
 for (const opt of document.querySelectorAll("#bar .opt"))
   opt.addEventListener("click", e => { const a = e.target.closest("a"); if (a) setSetting(opt.dataset.key, a.dataset.v); });
 
