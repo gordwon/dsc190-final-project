@@ -119,7 +119,7 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
 ![Every page of a volume as a thumbnail](img/viewer_volume.jpg)
 
 - **Library:** every volume listed by file name, grouped into series by name
-  (`be-free-v01`, `be-free-v02.cbz` → *be free*), with page count and type.
+  (`be-free-v01`, `be-free-v02.cbz` → *be free*), with pages read and type.
   The list is rescanned each time the page loads.
 - **Volume page:** every page as a numbered thumbnail, so a bad crop or a
   missed page stands out. Click one to open it.
@@ -146,7 +146,17 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
 | `+` `-` `0` | Zoom in / out / back to 100%; the *zoom* slider goes from 25% to 400% of the fit |
 | `Q` | Quality: screen / full (the original scans, for zooming in) |
 | `O` | Outlines around pages on / off |
+| `B` | Bookmark the page you are on, or remove the bookmark (*progress: bookmark*) |
 | `Esc` | Back to the volume page |
+
+**Reading progress.** Each volume in the library starts with how many of its
+pages you have read (`34 / 210`); click the count to carry on where you were.
+The *progress* setting, in the library and the reader, picks how pages are
+counted. *Automatic* counts every page that has been on screen. *Bookmark*
+counts nothing until you press *bookmark this page* (or `B`), then counts the
+pages up to that one. The two are kept separately, so switching loses nothing,
+and the volume page can clear either. Progress is stored in your browser, for
+the address the viewer runs at, so a different browser or `--port` starts fresh.
 
 With no path, `mangaprep-view` opens `scans/` if the current folder has one,
 and the current folder otherwise. PDFs show every page: scanned pages as their

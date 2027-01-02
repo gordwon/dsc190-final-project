@@ -11,7 +11,10 @@ a { color: #000; text-decoration: underline; cursor: pointer; }
 a.on { text-decoration: none; font-weight: bold; cursor: default; }
 a.off { color: #999; text-decoration: none; cursor: default; }
 h1, h2 { font-size: 14px; font-weight: bold; margin: 12px 0 4px; }
-ul { margin: 0; padding: 0 0 0 18px; }
+ul { margin: 0; padding: 0; list-style: none; }
+.count { display: inline-block; text-align: right; margin-right: 10px; font-variant-numeric: tabular-nums; }  /* pages read, where a bullet would be; width set in showLibrary */
+.opt a { margin-left: 6px; }
+.top .opt { margin-left: 18px; }
 main { padding: 4px 16px 16px; }
 .muted { color: #777; }
 .hidden { display: none !important; }
@@ -24,9 +27,10 @@ main { padding: 4px 16px 16px; }
 #reader { position: fixed; inset: 0; background: #fff; display: flex; flex-direction: column; }
 .top { margin: -4px -16px 0; padding: 2px 16px; }  /* full width, above the page's own padding */
 #bar { padding: 2px 12px; display: flex; flex-wrap: wrap; gap: 0 18px; white-space: nowrap; }
-#bar .opt a { margin-left: 6px; }
 #zoomval { display: inline-block; min-width: 4ch; }  /* "100%", so the bar never reflows as you zoom */
 #pagenum { display: inline-block; text-align: center; }  /* fixed width (set in layout), so the bar never reflows as you page */
+#readnum, #bmark { display: inline-block; }  /* fixed width too */
+#bmark { min-width: 19ch; margin-left: 6px; }
 #bar input[type=range] { -webkit-appearance: none; appearance: none; width: 100px; height: 1px; margin: 0 6px;
   vertical-align: middle; background: #000; cursor: pointer; }
 #bar input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 8px; height: 8px; border-radius: 50%; background: #000; }
@@ -65,6 +69,8 @@ main { padding: 4px 16px 16px; }
     <a id="rback">back</a>
     <span id="rtitle"></span>
     <span><a id="bprev">prev</a> <span id="pagenum"></span> <a id="bnext">next</a></span>
+    <span class="opt" data-key="progress" title="automatic: every page you open counts as read. bookmark: you mark the page you are on (b), and the pages up to it count">progress:<a data-v="auto">automatic</a><a data-v="bookmark">bookmark</a></span>
+    <span><span id="readnum"></span><a id="bmark"></a></span>
     <span class="opt" data-key="mode">layout:<a data-v="single">single</a><a data-v="double">double</a><a data-v="strip">strip</a></span>
     <span class="opt" data-key="dir">direction:<a data-v="rtl">rtl</a><a data-v="ltr">ltr</a></span>
     <span class="opt" data-key="fit">fit:<a data-v="height">height</a><a data-v="width">width</a><a data-v="original">original</a></span>
@@ -83,7 +89,7 @@ main { padding: 4px 16px 16px; }
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const settings = Object.assign({ mode: "single", dir: "rtl", fit: "height", quality: "screen", lines: "on", space: 50, zoom: 100, preload: "all" },
+const settings = Object.assign({ mode: "single", dir: "rtl", fit: "height", quality: "screen", lines: "on", space: 50, zoom: 100, preload: "all", progress: "auto" },
   (() => { try { return JSON.parse(localStorage.getItem("mp:settings")) || {}; } catch { return {}; } })());
 const saveSettings = () => { try { localStorage.setItem("mp:settings", JSON.stringify(settings)); } catch {} };
 const thumb = (vid, n = 0, w = 240) => `/thumb/${vid}/${n}?w=${w}`;
@@ -91,6 +97,36 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const app = $("#app"), reader = $("#reader"), stage = $("#stage");
 
 async function getJSON(url) { const r = await fetch(url); return r.ok ? r.json() : null; }
+
+/* reading progress, kept in this browser per volume: { pages: [pages shown], last: page shown last,
+   mark: bookmarked page }, all counted from 0. Automatic counts the pages that have been on screen;
+   bookmark counts the pages up to the one the reader marked. The two are kept apart, so switching
+   the setting loses nothing. Always read fresh, since another tab may have written it. */
+const progressKey = vid => "mp:read:" + vid;
+function loadProgress(vid) {
+  let p; try { p = JSON.parse(localStorage.getItem(progressKey(vid))); } catch {}
+  return { pages: Array.isArray(p?.pages) ? p.pages : [], last: p?.last ?? null, mark: p?.mark ?? null };
+}
+function saveProgress(vid, p) { try { localStorage.setItem(progressKey(vid), JSON.stringify(p)); } catch {} }
+/* how many of a volume's pages are read, and the page to carry on from (a volume may have been
+   rebuilt with fewer pages since) */
+function progressOf(vid, total) {
+  const p = loadProgress(vid), clamp = i => Math.min(i, total - 1);
+  if (settings.progress === "bookmark") {
+    const mark = p.mark === null ? null : clamp(p.mark);
+    return { read: mark === null ? 0 : mark + 1, at: mark ?? 0, mark, pages: new Set() };
+  }
+  const pages = new Set(p.pages.filter(i => i < total));
+  return { read: pages.size, at: clamp(p.last ?? 0), mark: null, pages };
+}
+function markRead(pages) {  // automatic only
+  if (settings.progress !== "auto") return;
+  const p = loadProgress(R.vol.id), seen = new Set(p.pages), had = seen.size;
+  for (const i of pages) seen.add(i);
+  if (seen.size !== had || p.last !== pages[0]) saveProgress(R.vol.id, { ...p, pages: [...seen], last: pages[0] });
+}
+const progressOpt = () => `<span class="opt" data-key="progress">progress:${[["auto", "automatic"], ["bookmark", "bookmark"]].map(([v, t]) =>
+  `<a data-v="${v}" class="${settings.progress === v ? "on" : ""}">${t}</a>`).join("")}</span>`;
 
 /* routing: #/  ·  #/vol/<id>  ·  #/read/<id>/<page> */
 function route() {
@@ -106,26 +142,47 @@ addEventListener("hashchange", route);
 async function showLibrary() {
   const lib = await getJSON("/api/library");
   document.title = "mangaprep viewer";
+  const digits = Math.max(1, ...lib.series.flatMap(s => s.volumes.map(v => String(v.pages).length)));
+  const count = v => {
+    const p = progressOf(v.id, v.pages);
+    return `<a class="count${p.read ? "" : " muted"}" style="min-width:${2 * digits + 2}ch" href="#/read/${v.id}/${p.at + 1}"
+      title="pages read: open at page ${p.at + 1}">${p.read} / ${v.pages}</a>`;
+  };
   app.innerHTML = `
-    <div class="top">mangaprep viewer</div>
+    <div class="top">mangaprep viewer ${progressOpt()}</div>
     ${lib.series.length ? lib.series.map(s => `
       <h2>${esc(s.title)}</h2>
-      <ul>${s.volumes.map(v => `<li><a href="#/vol/${v.id}">${esc(v.name)}</a>
-        <span class="muted">${plural(v.pages, "page")}, ${v.kind === "dir" ? "folder" : esc(v.kind)}</span></li>`).join("")}</ul>`).join("")
+      <ul>${s.volumes.map(v => `<li>${count(v)}<a href="#/vol/${v.id}">${esc(v.name)}</a>
+        <span class="muted">${v.kind === "dir" ? "folder" : esc(v.kind)}</span></li>`).join("")}</ul>`).join("")
     : `<p>no volumes found in ${esc(lib.roots.join(", "))}.</p>`}
-    ${lib.warnings.map(w => `<p class="muted">warning: ${esc(w)}</p>`).join("")}`;}
+    ${lib.warnings.map(w => `<p class="muted">warning: ${esc(w)}</p>`).join("")}`;
+  $(".top .opt", app).onclick = e => {
+    const a = e.target.closest("a"); if (!a) return;
+    settings.progress = a.dataset.v; saveSettings(); showLibrary();
+  };
+}
 
 /* volume: all pages as thumbnails */
-async function showVolume(vid) {
+async function showVolume(vid, undo = null) {  // undo: the progress just cleared
   const v = await getJSON(`/api/volume/${vid}`);
   if (!v) { app.innerHTML = `<a href="#/">library</a><p>volume not found.</p>`; return; }
   document.title = v.name;
   const link = (id, label) => id ? `<a href="#/vol/${id}">${label}</a>` : `<a class="off">${label}</a>`;
+  const p = progressOf(vid, v.pages);
+  const note = i => p.mark === i ? " · bookmark" : p.pages.has(i) ? " · read" : "";
   app.innerHTML = `
     <div class="top"><a href="#/">library</a> · ${link(v.prev, "prev volume")} · ${link(v.next, "next volume")}</div>
-    <h1>${esc(v.series.title)} / ${esc(v.name)} <span class="muted">· ${plural(v.pages, "page")}</span></h1>
+    <h1>${esc(v.series.title)} / ${esc(v.name)} <span class="muted">· ${p.read} / ${plural(v.pages, "page")} read</span></h1>
+    <div>${p.read ? `<a href="#/read/${v.id}/${p.at + 1}">continue at page ${p.at + 1}</a> · <a id="clear">${p.mark === null ? "clear pages read" : "clear bookmark"}</a>`
+      : undo ? `cleared. <a id="undo">undo</a>` : `<a href="#/read/${v.id}/1">start reading</a>`}</div>
     <div class="thumbs">${Array.from({ length: v.pages }, (_, i) =>
-      `<a href="#/read/${v.id}/${i + 1}"><img loading="lazy" src="${thumb(v.id, i)}" alt=""><span>${i + 1}</span></a>`).join("")}</div>`;
+      `<a href="#/read/${v.id}/${i + 1}"><img loading="lazy" src="${thumb(v.id, i)}" alt=""><span>${i + 1}${note(i)}</span></a>`).join("")}</div>`;
+  if (p.read) $("#clear").onclick = () => {
+    const old = loadProgress(vid);
+    saveProgress(vid, settings.progress === "bookmark" ? { ...old, mark: null } : { ...old, pages: [], last: null });
+    showVolume(vid, old);
+  };
+  else if (undo) $("#undo").onclick = () => { saveProgress(vid, undo); showVolume(vid); };
   scrollTo(0, 0);
 }
 
@@ -195,13 +252,17 @@ function sizeStage() {
   if (at !== null) stage.scrollTop = kid.offsetTop + at * kid.offsetHeight;
 }
 
-function layout() {
+function showOptions() {
   for (const opt of document.querySelectorAll("#bar .opt"))
     for (const a of opt.children) a.classList.toggle("on", settings[opt.dataset.key] === a.dataset.v);
+}
+function layout() {
+  showOptions();
   $('#bar .opt[data-key="preload"]').classList.toggle("hidden", settings.mode !== "strip");
   stage.className = "fit-" + settings.fit + (settings.lines === "off" ? " no-lines" : "");
   const n = R.vol.pages;  // room for the longest page number this volume and layout can show
   $("#pagenum").style.minWidth = (settings.mode === "double" ? `${n}-${n} / ${n}` : `${n} / ${n}`).length + "ch";
+  $("#readnum").style.minWidth = `${n} read`.length + "ch";
   sizeStage();
   R.views = buildViews();
   R.view = Math.max(0, R.views.findIndex(v => v.includes(R.page)));
@@ -291,11 +352,39 @@ function pageImg(i, lazy, two = false, deferred = false) {
   return im;
 }
 
+/* the pages on screen count as read (automatic), and the bar shows the count */
+function showProgress() {
+  const v = settings.mode === "strip" ? stripPages() : R.views[R.view];
+  markRead(v);
+  const p = progressOf(R.vol.id, R.vol.pages), manual = settings.progress === "bookmark";
+  $("#readnum").textContent = `${p.read} read`;
+  $("#bmark").classList.toggle("hidden", !manual);
+  const here = R.views[R.view].includes(p.mark);
+  $("#bmark").textContent = here ? "remove bookmark" : "bookmark this page";
+}
+function stripPages() {  // the page being read, then any other whose middle is on screen
+  const kids = $(".strip", stage).children, top = stage.scrollTop, bottom = top + stage.clientHeight;
+  const out = [R.page];
+  for (let i = 0; i < kids.length && kids[i].offsetTop < bottom; i++) {
+    const mid = kids[i].offsetTop + kids[i].offsetHeight / 2;
+    if (i !== R.page && mid >= top && mid <= bottom && (knownSize(i) || kids[i].naturalWidth)) out.push(i);
+  }
+  return out;
+}
+function toggleBookmark() {
+  if (settings.progress !== "bookmark") return;
+  const v = R.views[R.view], p = loadProgress(R.vol.id);
+  const here = v.includes(progressOf(R.vol.id, R.vol.pages).mark);
+  saveProgress(R.vol.id, { ...p, mark: here ? null : v[v.length - 1] });  // both pages of a spread
+  showProgress();
+}
+
 function showPage(v) {
   $("#pagenum").textContent = `${v.map(i => i + 1).join("-")} / ${R.vol.pages}`;
   $("#bprev").className = R.view > 0 ? "" : "off";
   $("#bnext").className = R.view < R.views.length - 1 ? "" : "off";
   history.replaceState(null, "", `#/read/${R.vol.id}/${R.page + 1}`);
+  showProgress();
 }
 
 /* strip: every page in one vertical column. With preload all, every page is fetched as soon as
@@ -359,7 +448,7 @@ stage.addEventListener("scroll", () => {
     const y = stage.scrollTop + stage.clientHeight * 0.35;
     let p = 0;
     while (p + 1 < kids.length && kids[p + 1].offsetTop <= y) p++;
-    if (p !== R.page) { R.page = R.view = p; showPage([p]); sharpenSoon(); }
+    if (p !== R.page) { R.page = R.view = p; showPage([p]); sharpenSoon(); } else showProgress();
   });
 }, { passive: true });
 // resize the pages whenever the reading area changes: window resizes, and the bar wrapping onto
@@ -400,10 +489,14 @@ function go(view) {
   R.view = view; render();
 }
 const next = () => go(R.view + 1), prev = () => go(R.view - 1);
-function setSetting(k, v) { settings[k] = v; saveSettings(); layout(); }
+function setSetting(k, v) {
+  settings[k] = v; saveSettings();
+  if (k === "progress") { showOptions(); showProgress(); } else layout();  // progress leaves the pages as they are
+}
 
 $("#bprev").onclick = prev;
 $("#bnext").onclick = next;
+$("#bmark").onclick = toggleBookmark;
 for (const opt of document.querySelectorAll("#bar .opt"))
   opt.addEventListener("click", e => { const a = e.target.closest("a"); if (a) setSetting(opt.dataset.key, a.dataset.v); });
 
@@ -467,6 +560,7 @@ document.addEventListener("keydown", e => {
   else if (k === "q") setSetting("quality", settings.quality === "full" ? "screen" : "full");
   else if (k === "p" && settings.mode === "strip") setSetting("preload", settings.preload === "all" ? "near" : "all");
   else if (k === "o") setSetting("lines", settings.lines === "on" ? "off" : "on");
+  else if (k === "b" && settings.progress === "bookmark") toggleBookmark();
   else if (k === "escape") location.hash = `#/vol/${R.vol.id}`;
   else return;
   e.preventDefault();
