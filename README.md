@@ -223,6 +223,8 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
 
 **Reading progress.** Each volume in the library starts with how many of its
 pages you have read (`34 / 210`); click the count to carry on where you were.
+Double-click it, or the page number in the reader, to mark the whole volume
+read; double-click again to undo that.
 The *progress* setting, in the library and the reader, picks how pages are
 counted. *Automatic* counts every page that has been on screen. *Bookmark*
 counts nothing until you press *bookmark this page* (or `B`), then counts the
