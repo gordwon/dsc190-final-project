@@ -1,29 +1,42 @@
+---
+description: "Turn raw manga scans into clean, straight, ready-to-read volumes (.cbz or .pdf), and read them in a built-in browser viewer."
+---
+
 # mangaprep
+
+**Turn raw manga scans into clean, straight, ready-to-read volumes (`.cbz` or `.pdf`), and read them in a built-in browser viewer.**
 
 mangaprep cleans raw manga scans. Raw scans often have scanner beds, skew,
 uneven paper tone, and inconsistent page sizes; mangaprep automates cleanup,
 joins two-page spreads scanned one page at a time back into one image, trims
 dust jackets, and repackages the result as a folder, `.cbz`, or `.pdf`. It is
-built for flatbed scanners.
+built for flatbed scanners, with one or two pages per scan. A built-in viewer
+shows the result in your browser and keeps track of what you have read.
 
 ![A two-page spread, scanned as two flatbed scans and joined by mangaprep](img/spread_joined.jpg)
 
 **New here? Start with the [tutorial](tutorial.md).**
 
-Repository: <https://github.com/gordwon/dsc190-final-project>
+Repository: <https://github.com/gordwon/mangaprep>
 
 ## Install
 
 ```bash
-uv add "git+https://github.com/gordwon/dsc190-final-project.git"
-uvx --from git+https://github.com/gordwon/dsc190-final-project.git mangaprep --help
+uv add "mangaprep[pdf] @ git+https://github.com/gordwon/mangaprep.git"
 ```
 
-Optional PDF input support:
+Run without adding to a project:
 
 ```bash
-uv add "mangaprep[pdf]"
+uvx --from "mangaprep[pdf] @ git+https://github.com/gordwon/mangaprep.git" mangaprep --help
 ```
+
+The `[pdf]` part adds PyMuPDF, which reading PDFs needs. Leave it out if you
+only use images and `.cbz` files. Run `mangaprep-view` the same way.
+
+The commands below are written for bash, where `\` continues a line. In
+Windows PowerShell, put the command on one line or end each line with a
+backtick (`` ` ``) instead.
 
 ## Usage
 
@@ -32,6 +45,13 @@ jackets at the front, and join two-page spreads:
 
 ```bash
 mangaprep volume.pdf --rotate 270 --split-spreads --join-spreads \
+  --jacket jacket-outside.pdf --jacket jacket-inside.pdf --cbz --pdf -o volume
+```
+
+Clean a volume of loose sheets scanned two pages at a time:
+
+```bash
+mangaprep two-up.pdf --rotate 270 --two-up --join-spreads \
   --jacket jacket-outside.pdf --jacket jacket-inside.pdf --cbz --pdf -o volume
 ```
 
@@ -69,6 +89,8 @@ consensus crop statistics while still processing them.
 | `--output,-o` | Output folder/file. Required unless `--dry-run`. |
 | `--mode {auto,bw,color}` | Normalization mode; default `auto`. |
 | `--split-spreads/--no-split-spreads` | Split landscape spreads; default off. |
+| `--no-split TEXT` | Never split this page. Repeatable. |
+| `--spread-threshold FLOAT` | How wide a page must be, as width ÷ height, to count as a spread to split; default 1.2. |
 | `--join-spreads/--no-join-spreads` | Join facing pages whose art runs into the binding into one wide page; default off. |
 | `--join PAIR` / `--no-join PAIR` | Always join (`4-5`), or never join a pair (`4-5`) or page (`4`). Repeatable. |
 | `--join-parity {even,odd,any}` | Which pages face each other: `even` means 2-3, 4-5, ...; default `even`. |
@@ -103,6 +125,7 @@ consensus crop statistics while still processing them.
 | `--dry-run` | Print plan/profile; write nothing. |
 | `--debug-vis` | Write before/after overlays and crop/gutter diagnostics. |
 | `--view` | Open the result in the viewer when done (see [Check your volumes](#check-your-volumes)). |
+| `--version` | Print the version. |
 
 ## Check your volumes
 
@@ -122,7 +145,8 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
   (`be-free-v01`, `be-free-v02.cbz` → *be free*), with pages read and type.
   The list is rescanned each time the page loads.
 - **Volume page:** every page as a numbered thumbnail, so a bad crop or a
-  missed page stands out. Click one to open it.
+  missed page stands out. Click one to open it. Pages you have read are marked,
+  and a link at the top continues where you stopped.
 - **Reader:** single page, double page, or strip (every page in one column
   you scroll through). In strip, every page of the volume is fetched as soon as it
   opens, nearest pages first, with a progress line under the bar, so nothing
@@ -145,6 +169,7 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
 | `M` `D` `W` | Cycle layout / direction / fit |
 | `+` `-` `0` | Zoom in / out / back to 100%; the *zoom* slider goes from 25% to 400% of the fit |
 | `Q` | Quality: screen / full (the original scans, for zooming in) |
+| `P` | Preload: all / near (strip layout) |
 | `O` | Outlines around pages on / off |
 | `B` | Bookmark the page you are on, or remove the bookmark (*progress: bookmark*) |
 | `Esc` | Back to the volume page |
@@ -160,8 +185,11 @@ pages up to that one. The two are kept separately, so switching loses nothing,
 and the volume page can clear either. Progress is stored in your browser, for
 the address the viewer runs at, so a different browser or `--port` starts fresh.
 
-With no path, `mangaprep-view` opens `scans/` if the current folder has one,
-and the current folder otherwise. PDFs show every page: scanned pages as their
+With no path, `mangaprep-view` looks for a `scans/` folder in the current
+folder and opens each series in it. If a series has a `clean` folder
+(`scans/be-free/clean/`), only that is opened, so raw scans, PDF copies and older
+builds next to it stay out of the library. Without `scans/`, it opens the
+current folder. PDFs show every page: scanned pages as their
 original images, and text pages (light novels, for example) rendered as they
 look.
 
@@ -198,7 +226,9 @@ mangaprep volume.pdf --rotate 270 --split-spreads -o volume_out
 
 **Two-page spreads** won't lie flat across the glass, so scan each half as
 its own page, like any other page, and add `--join-spreads`. mangaprep joins
-facing pages whose art runs into the binding on both sides.
+facing pages whose art runs into the binding on both sides. `--dry-run` lists
+the pairs it would join, so you can correct them with `--join 4-5` and
+`--no-join 4-5` before the real run.
 
 **Two pages per scan** halves the number of scans for loose sheets: put two
 sheets on the glass side by side, with a strip of lid between them, and add
@@ -260,6 +290,8 @@ image per worker.
   color along the scan border; its tolerance comes from its own noise, so
   bleached paper is not mistaken for it. The page is the largest region not
   connected to that background, so dust specks on the lid never grow the crop.
+  The scanner's thin dark edge strip is dropped too, so a page pushed right into
+  the corner of the glass is still found by its own edges.
   Pages without a clear lid (phone shots, already-cropped pages, white paper
   on a white lid) fall back to the edge trimming below.
 - **Deskew**: for a found page, the order is find page -> deskew -> tight crop.
@@ -267,7 +299,9 @@ image per worker.
   look straight: rows and columns are scored separately within about a degree
   of the paper-edge angle, on a tapered window so screentone and paper grain
   do not pull the estimate toward 0. Pages without strong straight lines
-  (covers, title pages) use the paper edges against the lid. After rotation,
+  (covers, title pages) use the paper edges against the lid. Print on sheets cut
+  out of a book can sit more than a degree off the cut edge, so a wider range is
+  searched when the first finds no clear answer. After rotation,
   the crop is the largest box inside the page, so no lid wedge shows at any
   edge; torn spine edges are tolerated. Old paste-ups are not perfectly square
   (panels on one page can differ by a few tenths of a degree), so expect
@@ -301,14 +335,19 @@ image per worker.
 - **Background flattening**: tiled 90th-percentile paper estimate that rejects
   ink-dominated tiles, applied as a luminance gain that never lifts dark ink.
 - **Tone**: B&W pages map paper to `--paper-white` and ink near 0 with a gentle
-  S-curve. Color pages white-balance from paper-like pixels only and work in
+  S-curve. The paper level comes from the brightest part of the page, so a page
+  covered mostly in grey tone is not washed out. Color pages white-balance from paper-like pixels only and work in
   LAB, so saturated ink keeps its color.
 - **Spread joining**: only facing pages are candidates (2-3, 4-5, ... with
   `--join-parity even`), since an odd page and the next even page are the
   front and back of one sheet. A pair is joined when both inner edges carry
   ink across at least 12% of their height (ordinary pages have a white gutter
-  margin there). The second page is scaled to the first's height and the two
-  are placed side by side in reading order.
+  margin there). Each half is straightened by its top paper edge when the print
+  agrees with it, and its binding side is trimmed back onto paper. The second page
+  is scaled to the first's height, and the halves are shifted up or down until
+  the art on both sides of the seam lines up, then cropped to the rows they share.
+  Any thin white strip left at the seam is filled from the art beside it, and
+  a small step in grey is blended out.
 - **Jackets**: everything darker than the lid, with holes filled, gives the
   jacket's silhouette; its minimum-area rectangle gives the tilt, and after
   deskew the crop is the largest box inside the silhouette, so no lid shows.
@@ -377,7 +416,7 @@ color kept on color pages.
 ## GitHub Pages
 
 This docs site is served from `docs/` at
-<https://gordwon.github.io/dsc190-final-project/>. To set it up, choose
+<https://gordwon.github.io/mangaprep/>. To set it up, choose
 **Settings → Pages → Build and deployment → Source: Deploy from a branch**, then
 branch **main** and folder **/docs**. GitHub builds the Markdown with Jekyll on
 every push to `main`; there is no workflow or `_config.yml` to maintain, and

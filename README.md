@@ -1,10 +1,16 @@
 # mangaprep
 
+**Turn raw manga scans into clean, straight, ready-to-read volumes (`.cbz` or `.pdf`), and read them in a built-in browser viewer.**
+
 mangaprep cleans raw manga scans. It finds each page on the scanner glass,
 straightens it, evens out paper tone across a volume, joins two-page spreads
 back into one image, trims dust jackets, and packages the result as a folder,
 .cbz, or .pdf. A built-in viewer (`mangaprep-view`) lets you check the result
 in your browser.
+
+**Website:** <https://gordwon.github.io/mangaprep/>, with the
+[tutorial](https://gordwon.github.io/mangaprep/tutorial.html) and every option
+explained.
 
 It is built for flatbed and printer scanners (`--profile flatbed`, the
 default). Small pages can sit anywhere on the glass, even sideways in a
@@ -29,7 +35,10 @@ mangaprep be-free-v01_p001-028.pdf --rotate 270 --split-spreads --join-spreads \
 A spread printed across two facing pages has to be scanned one page at a time,
 because the book won't lie flat across the glass. With `--join-spreads`,
 mangaprep spots facing pages whose art runs into the binding on both sides,
-and puts them back together as one wide page in right-to-left order.
+and puts them back together as one wide page in right-to-left order. The halves
+are lined up so the art meets across the binding, strips of lid or bare paper
+along the cut are removed, and a small difference in grey between the two
+pages is evened out.
 
 **As scanned:** two separate flatbed scans, each page sideways in a corner.
 
@@ -40,7 +49,8 @@ and puts them back together as one wide page in right-to-left order.
 ![The same spread joined into one page](docs/img/spread_joined.jpg)
 
 Only facing pages (2-3, 4-5, ...) are considered, so the front and back of one
-sheet are never joined. Use `--join 4-5` or `--no-join 4-5` to override
+sheet are never joined. `--dry-run` lists the pairs it would join. Check them
+first, since the check can miss a spread or pick a pair that isn't one. Use `--join 4-5` or `--no-join 4-5` to override
 detection, and `--join-parity odd` for books whose facing pairs start on odd
 pages.
 
@@ -111,14 +121,21 @@ cleanup, with color kept on color pages.
 Install from GitHub:
 
 ```bash
-uv add "git+https://github.com/gordwon/dsc190-final-project.git"
+uv add "mangaprep[pdf] @ git+https://github.com/gordwon/mangaprep.git"
 ```
 
 Run without adding to a project:
 
 ```bash
-uvx --from git+https://github.com/gordwon/dsc190-final-project.git mangaprep --help
+uvx --from "mangaprep[pdf] @ git+https://github.com/gordwon/mangaprep.git" mangaprep --help
 ```
+
+The `[pdf]` part adds PyMuPDF, which reading PDFs needs. Leave it out if you
+only use images and `.cbz` files. Run `mangaprep-view` the same way.
+
+The commands below are written for bash, where `\` continues a line. In
+Windows PowerShell, put the command on one line or end each line with a
+backtick (`` ` ``) instead.
 
 Clean a flatbed volume where each page lies sideways in a corner of the glass:
 
@@ -172,7 +189,9 @@ cover scan placed before the pages; repeat, outside first), `--jacket-rotate`,
 perspective, from the page outline; off by default), `--join 4-5`
 and `--no-join 4-5` (force or block a join), `--join-parity even|odd|any`,
 `--two-up` (two pages side by side on each scan), `--two-up-first left|right`,
-`--two-up-order interleave|sequential`.
+`--two-up-order interleave|sequential`. The website has the
+[full list](docs/index.md#options).
+
 PDFs of right-to-left books are marked right to left, so two-page views in PDF
 readers show spreads in the right order.
 
@@ -194,7 +213,8 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
   (`be-free-v01`, `be-free-v02.cbz` → *be free*), with pages read and type.
   The list is rescanned each time the page loads.
 - **Volume page:** every page as a numbered thumbnail, so a bad crop or a
-  missed page stands out. Click one to open it.
+  missed page stands out. Click one to open it. Pages you have read are marked,
+  and a link at the top continues where you stopped.
 - **Reader:** single page, double page, or strip (every page in one column
   you scroll through). In strip, every page of the volume is fetched as soon as it
   opens, nearest pages first, with a progress line under the bar, so nothing
@@ -217,6 +237,7 @@ mangaprep raw/ -o volume01.cbz --cbz --view     # process, then check
 | `M` `D` `W` | Cycle layout / direction / fit |
 | `+` `-` `0` | Zoom in / out / back to 100%; the *zoom* slider goes from 25% to 400% of the fit |
 | `Q` | Quality: screen / full (the original scans, for zooming in) |
+| `P` | Preload: all / near (strip layout) |
 | `O` | Outlines around pages on / off |
 | `B` | Bookmark the page you are on, or remove the bookmark (*progress: bookmark*) |
 | `Esc` | Back to the volume page |
@@ -232,8 +253,11 @@ pages up to that one. The two are kept separately, so switching loses nothing,
 and the volume page can clear either. Progress is stored in your browser, for
 the address the viewer runs at, so a different browser or `--port` starts fresh.
 
-With no path, `mangaprep-view` opens `scans/` if the current folder has one,
-and the current folder otherwise. PDFs show every page: scanned pages as their
+With no path, `mangaprep-view` looks for a `scans/` folder in the current
+folder and opens each series in it. If a series has a `clean` folder
+(`scans/be-free/clean/`), only that is opened, so raw scans, PDF copies and older
+builds next to it stay out of the library. Without `scans/`, it opens the
+current folder. PDFs show every page: scanned pages as their
 original images, and text pages (light novels, for example) rendered as they
 look.
 

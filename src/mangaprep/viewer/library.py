@@ -28,7 +28,7 @@ from pathlib import Path
 from natsort import natsorted
 from PIL import Image, ImageOps
 
-from ..io_handler import IMAGE_EXTS
+from ..io_handler import IMAGE_EXTS, PDF_INSTALL
 
 ARCHIVE_EXTS = {".cbz", ".zip"}
 PDF_EXTS = {".pdf"}
@@ -295,7 +295,7 @@ class Library:
             elif ext in PDF_EXTS:
                 mod = _pdf_module()
                 if mod is None:
-                    warnings.append(f"Skipped {path.name}: PDF needs PyMuPDF (uv add 'mangaprep[pdf]')")
+                    warnings.append(f"Skipped {path.name}: PDF needs PyMuPDF ({PDF_INSTALL})")
                     return None
                 kind = "pdf"
                 with self._pdf_lock:

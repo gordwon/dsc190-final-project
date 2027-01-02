@@ -19,6 +19,10 @@ from natsort import natsorted
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
 
 
+# mangaprep is not on PyPI, so the PDF extra has to come from GitHub.
+PDF_INSTALL = 'uv add "mangaprep[pdf] @ git+https://github.com/gordwon/mangaprep.git"'
+
+
 class InputError(ValueError):
     """Raised for invalid or unsupported user input."""
 
@@ -76,11 +80,11 @@ def extract_pdf_images(pdf: Path, dest: Path) -> list[Path]:
             import fitz  # type: ignore  # PyMuPDF < 1.24
         except Exception as exc:  # pragma: no cover - exercised via message
             raise InputError(
-                "PDF input requires PyMuPDF. Install with: uv add 'mangaprep[pdf]'"
+                f"PDF input requires PyMuPDF. Install with: {PDF_INSTALL}"
             ) from exc
     except Exception as exc:  # pragma: no cover - exercised via message
         raise InputError(
-            "PDF input requires PyMuPDF. Install with: uv add 'mangaprep[pdf]'"
+            f"PDF input requires PyMuPDF. Install with: {PDF_INSTALL}"
         ) from exc
 
     doc = fitz.open(pdf)
