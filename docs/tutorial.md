@@ -1,3 +1,7 @@
+---
+description: "Step-by-step guide to turning a raw manga scan into a clean .cbz or .pdf with mangaprep."
+---
+
 # mangaprep tutorial
 
 [← Back to overview](index.md)
@@ -78,7 +82,10 @@ This writes nothing. For each page it prints:
 - the **trims** in pixels
 - the paper color
 
-Check that the modes are right and the trims look sensible.
+Check that the modes are right and the trims look sensible. With
+`--join-spreads`, it also lists the pairs of pages it would join. Compare them
+with the book: add a spread it missed with `--join 4-5`, and block a wrong pair
+with `--no-join 4-5`.
 
 ## 3. Look at the result
 
@@ -119,6 +126,18 @@ uv run mangaprep be-free-v01_p001-028.pdf --rotate 270 --split-spreads --join-sp
   --cbz --pdf -o be-free-v01
 ```
 
+For loose sheets scanned two at a time, add `--two-up` and leave out
+`--split-spreads`:
+
+```bash
+uv run mangaprep two-up.pdf --rotate 270 --two-up --join-spreads \
+  --jacket jacket-outside.pdf --jacket jacket-inside.pdf \
+  --cbz --pdf -o volume01
+```
+
+In Windows PowerShell, put each command on one line, or end lines with a
+backtick (`` ` ``) instead of `\`.
+
 Use `--pdf` for a PDF, or give a folder name as the output for loose images.
 The input is never modified.
 
@@ -135,6 +154,12 @@ Every page shows as a thumbnail, so a bad crop or a missed page stands out.
 Click one to open it. Right to left is the default. The bar at the top
 switches layout (single, double, strip), direction, fit, and the thin outline
 around each page (`O` toggles it), and its *zoom* slider enlarges the page. Your choices are remembered.
+
+The viewer also keeps track of what you have read. The library shows a count
+for each volume (`34 / 210`): click it to carry on where you stopped, or
+double-click it to mark the whole volume read. Set *progress* to *bookmark* if
+you would rather mark your place yourself with `B`.
+[All viewer controls](index.md#check-your-volumes)
 
 ## 5. Fix common problems
 
